@@ -72,7 +72,14 @@ class XianyuReplyBot:
         user_assistant_msgs = [msg for msg in context if msg['role'] in ['user', 'assistant']]
         return "\n".join([f"{msg['role']}: {msg['content']}" for msg in user_assistant_msgs])
 
-    def generate_reply(self, user_msg: str, item_desc: str, context: List[Dict]) -> str:
+    def generate_reply(
+        self,
+        user_msg: str,
+        item_desc: str,
+        context: List[Dict],
+        forced_intent: str = None,
+        reply_guidance: str = "",
+    ) -> str:
         """生成回复主流程"""
         # 记录用户消息
         # logger.debug(f'用户所发消息: {user_msg}')
@@ -81,7 +88,11 @@ class XianyuReplyBot:
         # logger.debug(f'对话历史: {formatted_context}')
         
         # 1. 路由决策
-        detected_intent = self.router.detect(user_msg, item_desc, formatted_context)
+        allowed_forced_intents = {"price", "tech", "default"}
+        if forced_intent in allowed_forced_intents:
+            detected_intent = forced_intent
+        else:
+            detected_intent = self.router.detect(user_msg, item_desc, formatted_context)
 
 
 
@@ -103,6 +114,9 @@ class XianyuReplyBot:
             logger.info(f'意图识别完成: default')
             self.last_intent = 'default'  # 保存当前意图
         
+        if reply_guidance:
+            item_desc = f"{item_desc}\n【本轮命中关键词规则，回复方向】{reply_guidance}"
+
         # 3. 获取议价次数
         bargain_count = self._extract_bargain_count(context)
         logger.info(f'议价次数: {bargain_count}')

@@ -1,13 +1,15 @@
 import time
+import os
+import uuid
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, memory_store
+from . import auth, memory_store, product_store, rule_store
 from .agent_runner import AgentRunner
 from .config_store import (
     BOT_CONFIG_FIELDS,
@@ -15,6 +17,7 @@ from .config_store import (
     config_snapshot,
     ensure_runtime_dirs,
     list_prompts,
+    read_env,
     read_prompt,
     update_env,
     web_auth_config,
@@ -25,9 +28,12 @@ from .config_store import (
 WEBUI_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = WEBUI_DIR.parent
 STATIC_DIR = WEBUI_DIR / "static"
+UPLOAD_DIR = STATIC_DIR / "uploads"
 ENV_PATH = WEBUI_DIR / ".env"
 PROMPT_DIR = WEBUI_DIR / "prompts"
 CHAT_DB_PATH = WEBUI_DIR / "data" / "chat_history.db"
+KEYWORD_RULES_PATH = WEBUI_DIR / "data" / "keyword_rules.json"
+PRODUCT_PROFILES_PATH = WEBUI_DIR / "data" / "product_profiles.json"
 
 ensure_runtime_dirs(WEBUI_DIR)
 
@@ -50,10 +56,96 @@ class PromptPayload(BaseModel):
     content: str
 
 
+class ConversationModePayload(BaseModel):
+    mode: str
+
+
+class SendMessagePayload(BaseModel):
+    command_type: str = "text"
+    content: str = ""
+    image_url: str = ""
+    image_width: int = 800
+    image_height: int = 600
+
+
+class KeywordRulesPayload(BaseModel):
+    rules: List[Dict[str, object]]
+
+
+class ProductProfilePayload(BaseModel):
+    profile: Dict[str, object]
+
+
+MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+
+
 def _bool_env(value: str, default: bool = False) -> bool:
     if value == "":
         return default
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _detect_image_type(content: bytes) -> str:
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _image_dimensions(content: bytes, image_type: str) -> Dict[str, int]:
+    try:
+        if image_type == "image/png" and len(content) >= 24:
+            return {
+                "width": int.from_bytes(content[16:20], "big"),
+                "height": int.from_bytes(content[20:24], "big"),
+            }
+        if image_type == "image/gif" and len(content) >= 10:
+            return {
+                "width": int.from_bytes(content[6:8], "little"),
+                "height": int.from_bytes(content[8:10], "little"),
+            }
+        if image_type == "image/webp" and len(content) >= 30:
+            if content[12:16] == b"VP8X":
+                return {
+                    "width": int.from_bytes(content[24:27], "little") + 1,
+                    "height": int.from_bytes(content[27:30], "little") + 1,
+                }
+        if image_type == "image/jpeg":
+            index = 2
+            while index + 9 < len(content):
+                if content[index] != 0xFF:
+                    index += 1
+                    continue
+                marker = content[index + 1]
+                index += 2
+                if marker in {0xD8, 0xD9}:
+                    continue
+                if index + 2 > len(content):
+                    break
+                block_length = int.from_bytes(content[index:index + 2], "big")
+                if marker in {
+                    0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                    0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+                } and index + 7 < len(content):
+                    return {
+                        "height": int.from_bytes(content[index + 3:index + 5], "big"),
+                        "width": int.from_bytes(content[index + 5:index + 7], "big"),
+                    }
+                index += block_length
+    except Exception:
+        pass
+    return {"width": 800, "height": 600}
 
 
 def _session_seconds(config: Dict[str, str]) -> int:
@@ -261,6 +353,102 @@ def prompt_detail(name: str, session: auth.SessionData = Depends(require_session
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.get("/api/keyword-rules")
+def keyword_rules(session: auth.SessionData = Depends(require_session)):
+    return {"rules": rule_store.list_rules(KEYWORD_RULES_PATH)}
+
+
+@app.put("/api/keyword-rules")
+def keyword_rules_save(
+    payload: KeywordRulesPayload,
+    session: auth.SessionData = Depends(require_csrf),
+):
+    return {"ok": True, "rules": rule_store.save_rules(KEYWORD_RULES_PATH, payload.rules)}
+
+
+@app.get("/api/products/catalog")
+def products_catalog(
+    limit: int = 200,
+    session: auth.SessionData = Depends(require_session),
+):
+    return {"products": product_store.list_product_catalog(CHAT_DB_PATH, PRODUCT_PROFILES_PATH, limit)}
+
+
+@app.get("/api/product-profiles")
+def product_profiles(session: auth.SessionData = Depends(require_session)):
+    return {"profiles": product_store.list_profiles(PRODUCT_PROFILES_PATH)}
+
+
+@app.get("/api/product-profiles/draft")
+def product_profile_draft(
+    item_id: str = "",
+    title: str = "",
+    session: auth.SessionData = Depends(require_session),
+):
+    if item_id and not title:
+        for product in product_store.list_product_catalog(CHAT_DB_PATH, PRODUCT_PROFILES_PATH, limit=500):
+            if product.get("item_id") == item_id:
+                title = str(product.get("title") or "")
+                break
+    return {"profile": product_store.draft_profile(item_id=item_id, title=title)}
+
+
+@app.put("/api/product-profiles")
+def product_profile_save(
+    payload: ProductProfilePayload,
+    session: auth.SessionData = Depends(require_csrf),
+):
+    try:
+        return {"ok": True, "profile": product_store.upsert_profile(PRODUCT_PROFILES_PATH, payload.profile)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/product-profiles/{item_id}")
+def product_profile_delete(
+    item_id: str,
+    session: auth.SessionData = Depends(require_csrf),
+):
+    deleted = product_store.delete_profile(PRODUCT_PROFILES_PATH, item_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="未找到该商品配置")
+    return {"ok": True}
+
+
+@app.post("/api/uploads/images")
+async def upload_image(
+    file: UploadFile = File(...),
+    session: auth.SessionData = Depends(require_csrf),
+):
+    content = await file.read(MAX_IMAGE_UPLOAD_BYTES + 1)
+    if len(content) > MAX_IMAGE_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="图片不能超过 8MB")
+
+    image_type = _detect_image_type(content)
+    if image_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="仅支持 jpg、png、gif、webp 图片")
+
+    extension = ALLOWED_IMAGE_TYPES[image_type]
+    filename = f"{uuid.uuid4().hex}{extension}"
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    path = UPLOAD_DIR / filename
+    with path.open("xb") as f:
+        f.write(content)
+
+    dimensions = _image_dimensions(content, image_type)
+    url = f"/static/uploads/{filename}"
+    public_base = os.getenv("WEBUI_PUBLIC_BASE_URL", read_env(ENV_PATH).get("WEBUI_PUBLIC_BASE_URL", "")).rstrip("/")
+    return {
+        "ok": True,
+        "filename": filename,
+        "url": url,
+        "public_url": f"{public_base}{url}" if public_base else "",
+        "content_type": image_type,
+        "width": dimensions["width"],
+        "height": dimensions["height"],
+    }
+
+
 @app.put("/api/prompts/{name}")
 def prompt_save(name: str, payload: PromptPayload, session: auth.SessionData = Depends(require_csrf)):
     try:
@@ -299,10 +487,84 @@ def logs(lines: int = 200, session: auth.SessionData = Depends(require_session))
 @app.get("/api/memory/conversations")
 def memory_conversations(
     query: str = "",
-    limit: int = 20,
+    limit: int = 50,
     session: auth.SessionData = Depends(require_session),
 ):
-    return {"conversations": memory_store.search_conversations(CHAT_DB_PATH, query, limit)}
+    if query.strip():
+        conversations = memory_store.search_conversations(CHAT_DB_PATH, query, limit)
+    else:
+        conversations = memory_store.list_memory_conversations(CHAT_DB_PATH, limit)
+    return {"conversations": conversations}
+
+
+@app.get("/api/chat/conversations")
+def chat_conversations(
+    limit: int = 50,
+    session: auth.SessionData = Depends(require_session),
+):
+    return {"conversations": memory_store.list_recent_conversations(CHAT_DB_PATH, limit)}
+
+
+@app.get("/api/chat/conversations/{chat_id}")
+def chat_conversation_detail(
+    chat_id: str,
+    session: auth.SessionData = Depends(require_session),
+):
+    detail = memory_store.get_conversation_detail(CHAT_DB_PATH, chat_id, message_limit=120)
+    if not detail:
+        raise HTTPException(status_code=404, detail="未找到该会话")
+    return detail
+
+
+@app.put("/api/chat/conversations/{chat_id}/mode")
+def chat_conversation_mode(
+    chat_id: str,
+    payload: ConversationModePayload,
+    session: auth.SessionData = Depends(require_csrf),
+):
+    result = memory_store.set_conversation_mode(
+        CHAT_DB_PATH,
+        chat_id,
+        payload.mode,
+        operator=session.username,
+    )
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["detail"])
+    return result
+
+
+@app.post("/api/chat/conversations/{chat_id}/send")
+def chat_conversation_send(
+    chat_id: str,
+    payload: SendMessagePayload,
+    session: auth.SessionData = Depends(require_csrf),
+):
+    detail = memory_store.get_conversation_detail(CHAT_DB_PATH, chat_id, message_limit=1)
+    if not detail:
+        raise HTTPException(status_code=404, detail="未找到该会话")
+    summary = detail["summary"]
+    result = memory_store.enqueue_outbound_command(
+        CHAT_DB_PATH,
+        chat_id=chat_id,
+        to_user_id=summary.get("buyer_user_id", ""),
+        item_id=summary.get("latest_item_id", ""),
+        command_type=payload.command_type,
+        content=payload.content,
+        image_url=payload.image_url,
+        image_width=payload.image_width,
+        image_height=payload.image_height,
+        operator=session.username,
+    )
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["detail"])
+
+    memory_store.set_conversation_mode(
+        CHAT_DB_PATH,
+        chat_id,
+        "manual",
+        operator=session.username,
+    )
+    return result
 
 
 @app.get("/api/memory/conversations/{chat_id}")

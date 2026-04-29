@@ -3,6 +3,7 @@ import json
 import asyncio
 import time
 import os
+import re
 import websockets
 from loguru import logger
 from dotenv import load_dotenv, set_key
@@ -14,6 +15,7 @@ import random
 from utils.xianyu_utils import generate_mid, generate_uuid, trans_cookies, generate_device_id, decrypt
 from XianyuAgent import XianyuReplyBot
 from context_manager import ChatContextManager
+from xianyu_webui.app.product_store import get_enabled_profile_prompt
 
 
 class XianyuLive:
@@ -34,6 +36,7 @@ class XianyuLive:
         self.last_heartbeat_response = 0
         self.heartbeat_task = None
         self.ws = None
+        self.outbound_task = None
         
         # Token刷新相关配置
         self.token_refresh_interval = int(os.getenv("TOKEN_REFRESH_INTERVAL", "3600"))  # Token刷新间隔，默认1小时
@@ -56,6 +59,12 @@ class XianyuLive:
         
         # 模拟人工输入配置
         self.simulate_human_typing = os.getenv("SIMULATE_HUMAN_TYPING", "False").lower() == "true"
+
+        # WebUI 关键词规则配置
+        self.keyword_rules_path = os.getenv("KEYWORD_RULES_PATH", "data/keyword_rules.json")
+        self._keyword_rules_mtime = None
+        self._keyword_rules = []
+        self.product_profiles_path = os.getenv("PRODUCT_PROFILES_PATH", "data/product_profiles.json")
 
     async def refresh_token(self):
         """刷新token"""
@@ -154,6 +163,96 @@ class XianyuLive:
             ]
         }
         await ws.send(json.dumps(msg))
+
+    async def send_image_msg(self, ws, cid, toid, image_url, width=800, height=600):
+        """发送图片消息。当前支持公网 HTTPS/CDN 图片 URL。"""
+        image_url = self._resolve_image_url(image_url)
+        if not self._is_sendable_image_url(image_url):
+            raise ValueError("图片 URL 必须是公网 http(s) 链接，建议使用闲鱼/阿里 CDN 或稳定 HTTPS 图片")
+
+        width = self._safe_int(width, 800)
+        height = self._safe_int(height, 600)
+        image_content = {
+            "contentType": 2,
+            "image": {
+                "pics": [
+                    {
+                        "height": height,
+                        "type": 0,
+                        "url": image_url,
+                        "width": width
+                    }
+                ]
+            }
+        }
+        content_base64 = str(
+            base64.b64encode(json.dumps(image_content, ensure_ascii=False).encode("utf-8")),
+            "utf-8"
+        )
+        msg = {
+            "lwp": "/r/MessageSend/sendByReceiverScope",
+            "headers": {
+                "mid": generate_mid()
+            },
+            "body": [
+                {
+                    "uuid": generate_uuid(),
+                    "cid": f"{cid}@goofish",
+                    "conversationType": 1,
+                    "content": {
+                        "contentType": 101,
+                        "custom": {
+                            "type": 1,
+                            "data": content_base64
+                        }
+                    },
+                    "redPointPolicy": 0,
+                    "extension": {
+                        "extJson": "{}"
+                    },
+                    "ctx": {
+                        "appVersion": "1.0",
+                        "platform": "web"
+                    },
+                    "mtags": {},
+                    "msgReadStatusSetting": 1
+                },
+                {
+                    "actualReceivers": [
+                        f"{toid}@goofish",
+                        f"{self.myid}@goofish"
+                    ]
+                }
+            ]
+        }
+        await ws.send(json.dumps(msg))
+        logger.info(f"图片消息已发送: {image_url}")
+
+    def _resolve_image_url(self, image_url):
+        url = (image_url or "").strip()
+        if url.startswith("/static/uploads/") or url.startswith("static/uploads/"):
+            public_base_url = os.getenv("WEBUI_PUBLIC_BASE_URL", "").strip().rstrip("/")
+            if not public_base_url:
+                raise ValueError("本地上传图片需要先配置 WEBUI_PUBLIC_BASE_URL，确保买家可以访问图片")
+            return f"{public_base_url}/{url.lstrip('/')}"
+        return url
+
+    def _is_sendable_image_url(self, image_url):
+        url = (image_url or "").strip().lower()
+        if not (url.startswith("https://") or url.startswith("http://")):
+            return False
+        cdn_domains = (
+            "gw.alicdn.com",
+            "img.alicdn.com",
+            "cloud.goofish.com",
+            "goofish.com",
+            "taobaocdn.com",
+            "tbcdn.cn",
+            "aliimg.com",
+        )
+        if any(domain in url for domain in cdn_domains):
+            return True
+        return any(ext in url for ext in (".jpg", ".jpeg", ".png", ".gif", ".webp"))
 
     async def init(self, ws):
         # 如果没有token或者token过期，获取新token
@@ -265,8 +364,109 @@ class XianyuLive:
         message_stripped = message.strip()
         return message_stripped in self.toggle_keywords
 
+    def load_keyword_rules(self):
+        """加载 WebUI 关键词规则，按文件 mtime 做轻量缓存。"""
+        try:
+            if not os.path.exists(self.keyword_rules_path):
+                self._keyword_rules = []
+                self._keyword_rules_mtime = None
+                return []
+
+            mtime = os.path.getmtime(self.keyword_rules_path)
+            if self._keyword_rules_mtime == mtime:
+                return self._keyword_rules
+
+            with open(self.keyword_rules_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+
+            rules = payload.get("rules", []) if isinstance(payload, dict) else []
+            normalized_rules = []
+            for rule in rules:
+                if not isinstance(rule, dict) or not rule.get("enabled", True):
+                    continue
+                keywords = rule.get("keywords", [])
+                if isinstance(keywords, str):
+                    keywords = re.split(r"[\n,，]+", keywords)
+                keywords = [str(keyword).strip() for keyword in keywords if str(keyword).strip()]
+                if not keywords:
+                    continue
+                normalized_rules.append({
+                    "id": str(rule.get("id", "")),
+                    "name": str(rule.get("name", "未命名规则")),
+                    "priority": self._safe_int(rule.get("priority"), 100),
+                    "item_id": str(rule.get("item_id", "")).strip(),
+                    "keywords": keywords,
+                    "match_type": rule.get("match_type", "contains"),
+                    "action": rule.get("action", "fixed_reply"),
+                    "intent": rule.get("intent", "default"),
+                    "reply_text": str(rule.get("reply_text", "")).strip(),
+                    "guidance": str(rule.get("guidance", "")).strip(),
+                    "image_url": str(rule.get("image_url", "")).strip(),
+                    "image_width": self._safe_int(rule.get("image_width"), 800),
+                    "image_height": self._safe_int(rule.get("image_height"), 600),
+                })
+
+            normalized_rules.sort(key=lambda item: item["priority"])
+            self._keyword_rules = normalized_rules
+            self._keyword_rules_mtime = mtime
+            logger.debug(f"已加载关键词规则 {len(normalized_rules)} 条")
+            return normalized_rules
+        except Exception as e:
+            logger.error(f"加载关键词规则失败: {e}")
+            return []
+
+    def match_keyword_rule(self, message, item_id):
+        """匹配第一条启用的关键词规则。"""
+        message = message or ""
+        clean_message = message.strip()
+        message_lower = clean_message.lower()
+        for rule in self.load_keyword_rules():
+            rule_item_id = rule.get("item_id", "")
+            if rule_item_id and rule_item_id != item_id:
+                continue
+            match_type = rule.get("match_type", "contains")
+            for keyword in rule.get("keywords", []):
+                keyword_lower = keyword.lower()
+                matched = False
+                if match_type == "exact":
+                    matched = message_lower == keyword_lower
+                elif match_type == "regex":
+                    try:
+                        matched = re.search(keyword, clean_message, re.IGNORECASE) is not None
+                    except re.error as e:
+                        logger.warning(f"关键词规则正则无效: {keyword}, {e}")
+                        matched = False
+                else:
+                    matched = keyword_lower in message_lower
+
+                if matched:
+                    logger.info(f"命中关键词规则: {rule.get('name')} / {keyword}")
+                    return rule
+        return None
+
+    def _safe_int(self, value, default):
+        try:
+            return max(1, int(value))
+        except (TypeError, ValueError):
+            return default
+
     def is_manual_mode(self, chat_id):
         """检查特定会话是否处于人工接管模式"""
+        shared_mode = self.context_manager.get_conversation_mode(chat_id)
+        if shared_mode == "manual":
+            if chat_id in self.manual_mode_timestamps:
+                current_time = time.time()
+                if current_time - self.manual_mode_timestamps[chat_id] > self.manual_mode_timeout:
+                    self.exit_manual_mode(chat_id)
+                    return False
+            return True
+
+        if shared_mode == "auto":
+            self.manual_mode_conversations.discard(chat_id)
+            if chat_id in self.manual_mode_timestamps:
+                del self.manual_mode_timestamps[chat_id]
+            return False
+
         if chat_id not in self.manual_mode_conversations:
             return False
         
@@ -284,12 +484,14 @@ class XianyuLive:
         """进入人工接管模式"""
         self.manual_mode_conversations.add(chat_id)
         self.manual_mode_timestamps[chat_id] = time.time()
+        self.context_manager.set_conversation_mode(chat_id, "manual", operator="seller_keyword")
 
     def exit_manual_mode(self, chat_id):
         """退出人工接管模式"""
         self.manual_mode_conversations.discard(chat_id)
         if chat_id in self.manual_mode_timestamps:
             del self.manual_mode_timestamps[chat_id]
+        self.context_manager.set_conversation_mode(chat_id, "auto", operator="seller_keyword")
 
     def toggle_manual_mode(self, chat_id):
         """切换人工接管模式"""
@@ -352,6 +554,70 @@ class XianyuLive:
         }
 
         return json.dumps(summary, ensure_ascii=False)
+
+    def build_runtime_item_description(self, item_id, item_info):
+        """组合基础商品信息和商品专属配置。"""
+        item_description = f"当前商品的信息如下：{self.build_item_description(item_info)}"
+        try:
+            profile_prompt = get_enabled_profile_prompt(self.product_profiles_path, item_id)
+            if profile_prompt:
+                item_description = f"{item_description}\n{profile_prompt}"
+        except Exception as e:
+            logger.error(f"加载商品专属配置失败: {item_id}, {e}")
+        return item_description
+
+    async def outbound_command_loop(self, websocket):
+        """轮询 WebUI 出站队列，通过当前闲鱼 WebSocket 发送。"""
+        while True:
+            try:
+                commands = self.context_manager.claim_pending_outbound_commands(limit=20)
+                for command in commands:
+                    try:
+                        command_id = command["id"]
+                        chat_id = command["chat_id"]
+                        to_user_id = command["to_user_id"]
+                        item_id = command.get("item_id") or ""
+                        command_type = command.get("command_type") or "text"
+                        content = (command.get("content") or "").strip()
+                        image_url = (command.get("image_url") or "").strip()
+
+                        if command_type == "image":
+                            await self.send_image_msg(
+                                websocket,
+                                chat_id,
+                                to_user_id,
+                                image_url,
+                                command.get("image_width") or 800,
+                                command.get("image_height") or 600,
+                            )
+                            self.context_manager.add_message_by_chat(
+                                chat_id,
+                                self.myid,
+                                item_id,
+                                "assistant",
+                                f"[图片] {image_url}",
+                            )
+                        else:
+                            await self.send_msg(websocket, chat_id, to_user_id, content)
+                            self.context_manager.add_message_by_chat(
+                                chat_id,
+                                self.myid,
+                                item_id,
+                                "assistant",
+                                content,
+                            )
+
+                        self.context_manager.mark_outbound_command_sent(command_id)
+                        logger.info(f"WebUI 出站消息已发送: {command_id} / {chat_id}")
+                    except Exception as e:
+                        self.context_manager.mark_outbound_command_failed(command.get("id"), str(e))
+                        logger.error(f"WebUI 出站消息发送失败: {command.get('id')}, {e}")
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(f"处理 WebUI 出站队列失败: {e}")
+                await asyncio.sleep(2)
 
     async def handle_message(self, message_data, websocket):
         """处理所有类型的消息"""
@@ -488,6 +754,40 @@ class XianyuLive:
             if self.is_system_message(message):
                 logger.debug("系统消息，跳过处理")
                 return
+
+            keyword_rule = self.match_keyword_rule(send_message, item_id)
+            if keyword_rule and keyword_rule.get("action") in {"fixed_reply", "image"}:
+                self.context_manager.add_message_by_chat(chat_id, send_user_id, item_id, "user", send_message)
+                action = keyword_rule.get("action")
+                reply_text = keyword_rule.get("reply_text", "")
+
+                if action == "fixed_reply":
+                    if not reply_text:
+                        logger.info(f"关键词规则 {keyword_rule.get('name')} 回复为空，跳过自动回复")
+                        return
+                    self.context_manager.add_message_by_chat(chat_id, self.myid, item_id, "assistant", reply_text)
+                    logger.info(f"关键词固定回复: {reply_text}")
+                    await self.send_msg(websocket, chat_id, send_user_id, reply_text)
+                    return
+
+                image_url = keyword_rule.get("image_url", "")
+                if not image_url:
+                    logger.warning(f"关键词图片规则 {keyword_rule.get('name')} 未配置图片 URL")
+                    return
+                if reply_text:
+                    await self.send_msg(websocket, chat_id, send_user_id, reply_text)
+                    self.context_manager.add_message_by_chat(chat_id, self.myid, item_id, "assistant", reply_text)
+                await self.send_image_msg(
+                    websocket,
+                    chat_id,
+                    send_user_id,
+                    image_url,
+                    keyword_rule.get("image_width", 800),
+                    keyword_rule.get("image_height", 600),
+                )
+                self.context_manager.add_message_by_chat(chat_id, self.myid, item_id, "assistant", f"[图片] {image_url}")
+                return
+
             # 从数据库中获取商品信息，如果不存在则从API获取并保存
             item_info = self.context_manager.get_item_info(item_id)
             if not item_info:
@@ -503,15 +803,26 @@ class XianyuLive:
             else:
                 logger.info(f"从数据库获取商品信息: {item_id}")
                 
-            item_description=f"当前商品的信息如下：{self.build_item_description(item_info)}"
+            item_description = self.build_runtime_item_description(item_id, item_info)
             
             # 获取完整的对话上下文
             context = self.context_manager.get_context_by_chat(chat_id)
             # 生成回复
+            forced_intent = None
+            reply_guidance = ""
+            if keyword_rule and keyword_rule.get("action") == "llm_guidance":
+                forced_intent = keyword_rule.get("intent", "default")
+                reply_guidance = (
+                    keyword_rule.get("guidance")
+                    or keyword_rule.get("reply_text")
+                    or f"按关键词规则「{keyword_rule.get('name')}」的方向回复"
+                )
             bot_reply = bot.generate_reply(
                 send_message,
                 item_description,
-                context=context
+                context=context,
+                forced_intent=forced_intent,
+                reply_guidance=reply_guidance
             )
             
             # 检查是否需要回复
@@ -637,6 +948,9 @@ class XianyuLive:
                     
                     # 启动token刷新任务
                     self.token_refresh_task = asyncio.create_task(self.token_refresh_loop())
+
+                    # 启动 WebUI 出站消息队列任务
+                    self.outbound_task = asyncio.create_task(self.outbound_command_loop(websocket))
                     
                     async for message in websocket:
                         try:
@@ -694,6 +1008,13 @@ class XianyuLive:
                     self.token_refresh_task.cancel()
                     try:
                         await self.token_refresh_task
+                    except asyncio.CancelledError:
+                        pass
+
+                if self.outbound_task:
+                    self.outbound_task.cancel()
+                    try:
+                        await self.outbound_task
                     except asyncio.CancelledError:
                         pass
                 

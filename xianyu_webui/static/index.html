@@ -11,52 +11,252 @@
     <header class="topbar">
       <div>
         <p class="eyebrow">Xianyu AutoAgent</p>
-        <h1>运行控制台</h1>
+        <h1>客服工作台</h1>
       </div>
       <div class="topbar-actions">
-        <span id="session-user" class="pill">未加载</span>
+        <span id="agent-state" class="status-chip" data-tone="muted">加载中</span>
+        <button id="start-agent" class="secondary-button" type="button">启动</button>
+        <button id="restart-agent" class="secondary-button" type="button">重启</button>
+        <button id="stop-agent" class="danger-button" type="button">停止</button>
         <button id="logout-button" class="ghost-button" type="button">退出</button>
       </div>
     </header>
 
     <main class="workspace">
       <nav class="sidebar" aria-label="主导航">
-        <button class="nav-button active" data-view="overview" type="button">状态</button>
-        <button class="nav-button" data-view="config" type="button">配置</button>
+        <button class="nav-button active" data-view="chat" type="button">会话</button>
+        <button class="nav-button" data-view="rules" type="button">关键词规则</button>
+        <button class="nav-button" data-view="products" type="button">商品话术</button>
+        <button class="nav-button" data-view="config" type="button">运行配置</button>
         <button class="nav-button" data-view="prompts" type="button">提示词</button>
         <button class="nav-button" data-view="memory" type="button">记忆治理</button>
         <button class="nav-button" data-view="logs" type="button">日志</button>
       </nav>
 
       <section class="content">
-        <section id="view-overview" class="view active" aria-labelledby="overview-title">
+        <section id="view-chat" class="view active" aria-labelledby="chat-title">
+          <div class="chat-shell">
+            <aside class="conversation-pane">
+              <div class="pane-header">
+                <div>
+                  <h2 id="chat-title">会话</h2>
+                  <p id="chat-count" class="muted compact-note">0 个会话</p>
+                </div>
+                <button id="refresh-chat" class="icon-button" type="button" aria-label="刷新会话">刷新</button>
+              </div>
+              <div id="conversation-list" class="conversation-list empty-state">暂无会话</div>
+            </aside>
+
+            <section class="message-pane">
+              <div class="message-header">
+                <div>
+                  <h2 id="selected-chat-title">选择会话</h2>
+                  <p id="selected-chat-meta" class="muted compact-note">左侧选择后显示消息</p>
+                </div>
+                <div class="message-actions">
+                  <span id="selected-mode" class="status-chip" data-tone="muted">未选择</span>
+                  <button id="toggle-mode" class="secondary-button" type="button" disabled>切换接管</button>
+                </div>
+              </div>
+
+              <div id="chat-messages" class="chat-messages empty-state">请选择一个会话</div>
+
+              <form id="manual-send-form" class="composer">
+                <textarea id="manual-message" rows="2" placeholder="输入人工回复" disabled></textarea>
+                <div class="composer-actions">
+                  <button id="send-manual-message" class="primary-button" type="submit" disabled>发送</button>
+                </div>
+              </form>
+
+              <form id="image-send-form" class="image-composer">
+                <div id="chat-upload-zone" class="upload-zone" tabindex="0">
+                  <input id="chat-image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+                  <strong>拖拽图片到这里</strong>
+                  <span>或点击选择本地图片</span>
+                </div>
+                <input id="manual-image-url" type="url" placeholder="图片 URL" disabled>
+                <input id="manual-image-width" type="number" min="1" value="800" aria-label="图片宽度" disabled>
+                <input id="manual-image-height" type="number" min="1" value="600" aria-label="图片高度" disabled>
+                <button id="send-manual-image" class="secondary-button" type="submit" disabled>发图片</button>
+              </form>
+              <p id="chat-message" class="form-message" role="status" aria-live="polite"></p>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-rules" class="view" aria-labelledby="rules-title">
           <div class="section-heading">
             <div>
-              <h2 id="overview-title">机器人状态</h2>
-              <p class="muted">启动进程会复用上层正式项目代码，但运行数据保存在 WebUI 子目录。</p>
+              <h2 id="rules-title">关键词规则</h2>
+              <p class="muted">先匹配规则，再决定固定回复、图片或指定专家回复。</p>
             </div>
-            <button id="refresh-status" class="secondary-button" type="button">刷新</button>
-          </div>
-          <div class="status-grid">
-            <div class="metric-panel">
-              <span class="metric-label">运行状态</span>
-              <strong id="agent-state">加载中</strong>
-            </div>
-            <div class="metric-panel">
-              <span class="metric-label">进程 PID</span>
-              <strong id="agent-pid">-</strong>
-            </div>
-            <div class="metric-panel">
-              <span class="metric-label">配置状态</span>
-              <strong id="config-state">加载中</strong>
+            <div class="toolbar">
+              <button id="add-rule" class="secondary-button" type="button">新增规则</button>
+              <button id="save-rules" class="primary-button" type="button">保存规则</button>
             </div>
           </div>
-          <div class="toolbar">
-            <button id="start-agent" class="primary-button" type="button">启动机器人</button>
-            <button id="restart-agent" class="secondary-button" type="button">重启机器人</button>
-            <button id="stop-agent" class="danger-button" type="button">停止机器人</button>
+
+          <div class="rules-layout">
+            <aside id="rule-list" class="rule-list empty-state">暂无规则</aside>
+            <section class="rule-editor">
+              <div class="rule-editor-grid">
+                <label class="config-field">
+                  <span>规则名称</span>
+                  <input id="rule-name" type="text">
+                </label>
+                <label class="config-field">
+                  <span>启用</span>
+                  <select id="rule-enabled">
+                    <option value="true">启用</option>
+                    <option value="false">停用</option>
+                  </select>
+                </label>
+                <label class="config-field">
+                  <span>优先级</span>
+                  <input id="rule-priority" type="number" min="1" value="100">
+                </label>
+                <label class="config-field">
+                  <span>限定商品 ID</span>
+                  <input id="rule-item-id" type="text" list="known-product-options" placeholder="留空为通用，可从已同步商品选择">
+                </label>
+                <label class="config-field wide-field">
+                  <span>关键词</span>
+                  <textarea id="rule-keywords" rows="4" placeholder="一行一个关键词"></textarea>
+                </label>
+                <label class="config-field">
+                  <span>匹配方式</span>
+                  <select id="rule-match-type">
+                    <option value="contains">包含</option>
+                    <option value="exact">完全等于</option>
+                    <option value="regex">正则</option>
+                  </select>
+                </label>
+                <label class="config-field">
+                  <span>动作</span>
+                  <select id="rule-action">
+                    <option value="fixed_reply">固定回复</option>
+                    <option value="llm_guidance">指定方向回复</option>
+                    <option value="image">发送图片</option>
+                  </select>
+                </label>
+                <label class="config-field">
+                  <span>指定专家</span>
+                  <select id="rule-intent">
+                    <option value="default">普通客服</option>
+                    <option value="price">议价专家</option>
+                    <option value="tech">技术答疑</option>
+                  </select>
+                </label>
+                <label class="config-field wide-field">
+                  <span>固定回复 / 图片前文本</span>
+                  <textarea id="rule-reply-text" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>回复方向</span>
+                  <textarea id="rule-guidance" rows="4" placeholder="例如：强调平台内下单、今天可发、不要承诺自提"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>图片 URL</span>
+                  <input id="rule-image-url" type="url" placeholder="https://...">
+                </label>
+                <div id="rule-upload-zone" class="upload-zone wide-field" tabindex="0">
+                  <input id="rule-image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+                  <strong>拖拽图片到这里</strong>
+                  <span>或点击选择本地图片，上传后自动填入图片 URL</span>
+                </div>
+                <label class="config-field">
+                  <span>图片宽度</span>
+                  <input id="rule-image-width" type="number" min="1" value="800">
+                </label>
+                <label class="config-field">
+                  <span>图片高度</span>
+                  <input id="rule-image-height" type="number" min="1" value="600">
+                </label>
+              </div>
+              <div class="toolbar">
+                <button id="delete-rule" class="danger-button" type="button" disabled>删除规则</button>
+              </div>
+              <p id="rules-message" class="form-message" role="status" aria-live="polite"></p>
+            </section>
           </div>
-          <p id="overview-message" class="form-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="view-products" class="view" aria-labelledby="products-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="products-title">商品话术</h2>
+              <p class="muted">每个商品只维护差异配置，运行时自动继承全局默认模板。</p>
+            </div>
+            <div class="toolbar">
+              <button id="add-product-profile" class="secondary-button" type="button">手动新增</button>
+              <button id="draft-product-profile" class="secondary-button" type="button">从默认模板生成</button>
+              <button id="save-product-profile" class="primary-button" type="button">保存商品话术</button>
+            </div>
+          </div>
+
+          <div class="product-layout">
+            <aside id="product-list" class="product-list empty-state">暂无商品话术</aside>
+            <section class="product-editor">
+              <div class="product-editor-grid">
+                <label class="config-field">
+                  <span>商品 ID</span>
+                  <input id="product-item-id" type="text" list="known-product-options" placeholder="从左侧商品选择后自动填入">
+                </label>
+                <label class="config-field">
+                  <span>商品名称</span>
+                  <input id="product-title" type="text" placeholder="便于后台识别">
+                </label>
+                <label class="config-field">
+                  <span>启用</span>
+                  <select id="product-enabled">
+                    <option value="true">启用</option>
+                    <option value="false">停用</option>
+                  </select>
+                </label>
+                <label class="config-field wide-field">
+                  <span>商品卖点</span>
+                  <textarea id="product-selling-points" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>成色 / 瑕疵 / 配件</span>
+                  <textarea id="product-condition-notes" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>价格策略</span>
+                  <textarea id="product-price-guidance" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>技术答疑边界</span>
+                  <textarea id="product-tech-guidance" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>物流 / 自提 / 履约</span>
+                  <textarea id="product-fulfillment-guidance" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>售后 / 保修</span>
+                  <textarea id="product-aftersale-guidance" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>风险与禁忌</span>
+                  <textarea id="product-risk-notes" rows="4"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>常见问答</span>
+                  <textarea id="product-faq" rows="5" placeholder="例：Q: 可以自提吗？&#10;A: 优先平台内下单，具体看平台规则。"></textarea>
+                </label>
+                <label class="config-field wide-field">
+                  <span>额外话术要求</span>
+                  <textarea id="product-extra-prompt" rows="4"></textarea>
+                </label>
+              </div>
+              <div class="toolbar">
+                <button id="delete-product-profile" class="danger-button" type="button" disabled>删除商品话术</button>
+              </div>
+              <p id="products-message" class="form-message" role="status" aria-live="polite"></p>
+            </section>
+          </div>
+          <datalist id="known-product-options"></datalist>
         </section>
 
         <section id="view-config" class="view" aria-labelledby="config-title">
@@ -91,30 +291,29 @@
           <div class="section-heading">
             <div>
               <h2 id="memory-title">记忆治理</h2>
-              <p class="muted">按会话物理清除模型上下文记忆。清除对后续回复生效，不删除商品缓存和日志。</p>
+              <p class="muted">按会话物理清除模型上下文记忆。</p>
             </div>
             <button id="refresh-memory" class="secondary-button" type="button">刷新</button>
           </div>
 
           <div class="memory-layout">
             <aside class="memory-panel">
-              <h3>紧急物理清除</h3>
+              <h3>选择会话</h3>
               <label class="memory-field">
                 <span>会话 chat_id</span>
-                <input id="memory-chat-id" type="text" autocomplete="off" placeholder="粘贴 chat_id">
+                <input id="memory-chat-id" type="text" autocomplete="off" placeholder="从下方选择后自动填入">
               </label>
               <div class="toolbar">
                 <button id="lookup-memory" class="secondary-button" type="button">查询会话</button>
                 <button id="clear-memory" class="danger-button" type="button" disabled>立即清除</button>
               </div>
-              <p class="muted compact-note">将删除该会话的消息记忆和议价次数，此操作不可恢复。</p>
 
               <div class="memory-divider"></div>
 
-              <h3>搜索辅助</h3>
+              <h3>最近会话 / 搜索</h3>
               <label class="memory-field">
                 <span>关键词</span>
-                <input id="memory-search-input" type="text" autocomplete="off" placeholder="chat_id / 用户ID / 商品ID / 关键词">
+                <input id="memory-search-input" type="text" autocomplete="off" placeholder="留空显示最近会话；也可搜用户 / 商品 / 内容">
               </label>
               <button id="search-memory" class="secondary-button full-button" type="button">搜索</button>
               <div id="memory-results" class="memory-results" aria-live="polite"></div>

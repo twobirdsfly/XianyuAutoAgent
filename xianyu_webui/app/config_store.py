@@ -98,6 +98,14 @@ BOT_CONFIG_FIELDS = [
         "required": False,
         "type": "number",
     },
+    {
+        "key": "WEBUI_PUBLIC_BASE_URL",
+        "label": "WebUI 公网图片地址",
+        "description": "用于把本地上传图片转换为买家可访问的绝对 URL，例如 https://your-domain.com。留空时本地上传图只能在 WebUI 预览，不能由机器人发给买家。",
+        "secret": False,
+        "required": False,
+        "type": "text",
+    },
 ]
 
 WEB_CONFIG_KEYS = {
@@ -113,6 +121,7 @@ WEB_CONFIG_KEYS = {
 def ensure_runtime_dirs(webui_dir: Path) -> None:
     for name in ("data", "logs", "prompts", "runtime"):
         (webui_dir / name).mkdir(parents=True, exist_ok=True)
+    (webui_dir / "static" / "uploads").mkdir(parents=True, exist_ok=True)
     ensure_prompt_examples(webui_dir / "prompts")
 
 

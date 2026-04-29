@@ -87,6 +87,40 @@ class ChatContextManager:
             last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
         )
         ''')
+
+        # 创建会话控制状态表，供 WebUI 与机器人进程共享 AI/人工状态
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS conversation_states (
+            chat_id TEXT PRIMARY KEY,
+            mode TEXT NOT NULL DEFAULT 'auto',
+            operator TEXT,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        ''')
+
+        # 创建 WebUI 出站消息队列表，机器人进程通过 WebSocket 代发
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS outbound_commands (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id TEXT NOT NULL,
+            to_user_id TEXT NOT NULL,
+            item_id TEXT,
+            command_type TEXT NOT NULL,
+            content TEXT,
+            image_url TEXT,
+            image_width INTEGER DEFAULT 800,
+            image_height INTEGER DEFAULT 600,
+            status TEXT NOT NULL DEFAULT 'pending',
+            error TEXT,
+            operator TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            sent_at DATETIME
+        )
+        ''')
+
+        cursor.execute('''
+        CREATE INDEX IF NOT EXISTS idx_outbound_status ON outbound_commands (status, id)
+        ''')
         
         conn.commit()
         conn.close()
@@ -306,4 +340,147 @@ class ChatContextManager:
             logger.error(f"获取议价次数时出错: {e}")
             return 0
         finally:
-            conn.close() 
+            conn.close()
+
+    def set_conversation_mode(self, chat_id, mode, operator=""):
+        """
+        设置会话接管状态。
+
+        Args:
+            chat_id: 会话ID
+            mode: auto 或 manual
+            operator: 操作来源
+        """
+        if mode not in {"auto", "manual"}:
+            mode = "auto"
+
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+
+        try:
+            cursor.execute(
+                """
+                INSERT INTO conversation_states (chat_id, mode, operator, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id)
+                DO UPDATE SET mode = ?, operator = ?, updated_at = ?
+                """,
+                (
+                    chat_id,
+                    mode,
+                    operator,
+                    datetime.now().isoformat(),
+                    mode,
+                    operator,
+                    datetime.now().isoformat(),
+                )
+            )
+            conn.commit()
+            logger.info(f"会话 {chat_id} 状态已切换为 {mode}")
+        except Exception as e:
+            logger.error(f"设置会话状态时出错: {e}")
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def get_conversation_mode(self, chat_id):
+        """
+        获取会话接管状态。
+
+        Returns:
+            str: auto 或 manual
+        """
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+
+        try:
+            cursor.execute(
+                "SELECT mode FROM conversation_states WHERE chat_id = ?",
+                (chat_id,)
+            )
+            row = cursor.fetchone()
+            if not row:
+                return "auto"
+            return row[0] if row[0] in {"auto", "manual"} else "auto"
+        except Exception as e:
+            logger.error(f"获取会话状态时出错: {e}")
+            return "auto"
+        finally:
+            conn.close()
+
+    def claim_pending_outbound_commands(self, limit=20):
+        """
+        领取待发送的 WebUI 出站消息。
+        """
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        try:
+            cursor.execute(
+                """
+                SELECT id, chat_id, to_user_id, item_id, command_type, content,
+                       image_url, image_width, image_height, operator
+                FROM outbound_commands
+                WHERE status = 'pending'
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (limit,)
+            )
+            rows = [dict(row) for row in cursor.fetchall()]
+            if not rows:
+                return []
+
+            command_ids = [row["id"] for row in rows]
+            placeholders = ",".join("?" for _ in command_ids)
+            cursor.execute(
+                f"UPDATE outbound_commands SET status = 'processing' WHERE id IN ({placeholders})",
+                command_ids
+            )
+            conn.commit()
+            return rows
+        except Exception as e:
+            logger.error(f"领取出站消息时出错: {e}")
+            conn.rollback()
+            return []
+        finally:
+            conn.close()
+
+    def mark_outbound_command_sent(self, command_id):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                UPDATE outbound_commands
+                SET status = 'sent', error = NULL, sent_at = ?
+                WHERE id = ?
+                """,
+                (datetime.now().isoformat(), command_id)
+            )
+            conn.commit()
+        except Exception as e:
+            logger.error(f"标记出站消息已发送时出错: {e}")
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def mark_outbound_command_failed(self, command_id, error):
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                UPDATE outbound_commands
+                SET status = 'failed', error = ?, sent_at = ?
+                WHERE id = ?
+                """,
+                (str(error)[:500], datetime.now().isoformat(), command_id)
+            )
+            conn.commit()
+        except Exception as e:
+            logger.error(f"标记出站消息失败时出错: {e}")
+            conn.rollback()
+        finally:
+            conn.close()

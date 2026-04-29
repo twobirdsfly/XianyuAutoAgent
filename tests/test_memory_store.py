@@ -5,9 +5,22 @@ from pathlib import Path
 
 from xianyu_webui.app.memory_store import (
     delete_conversation_memory,
+    enqueue_outbound_command,
     get_conversation_detail,
+    list_memory_conversations,
+    list_recent_conversations,
     list_audit_events,
     search_conversations,
+    set_conversation_mode,
+)
+from xianyu_webui.app.rule_store import list_rules, save_rules
+from xianyu_webui.app.product_store import (
+    build_profile_prompt,
+    draft_profile,
+    get_enabled_profile_prompt,
+    list_product_catalog,
+    list_profiles,
+    upsert_profile,
 )
 
 
@@ -107,7 +120,50 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertEqual(detail["summary"]["message_count"], 3)
         self.assertEqual(detail["summary"]["bargain_count"], 2)
         self.assertEqual(detail["summary"]["item_ids"], ["item-1"])
+        self.assertEqual(detail["summary"]["buyer_user_id"], "buyer-a")
+        self.assertEqual(detail["summary"]["latest_item_id"], "item-1")
+        self.assertEqual(detail["summary"]["mode"], "auto")
         self.assertEqual([message["content"] for message in detail["messages"]], ["在的，可以拍", "能便宜点吗"])
+
+    def test_list_recent_conversations_includes_latest_preview_and_mode(self):
+        set_conversation_mode(self.db_path, "chat-a", "manual", operator="admin")
+
+        rows = list_recent_conversations(self.db_path)
+
+        self.assertEqual([row["chat_id"] for row in rows], ["chat-b", "chat-a"])
+        chat_a = rows[1]
+        self.assertEqual(chat_a["latest_content"], "能便宜点吗")
+        self.assertEqual(chat_a["buyer_user_id"], "buyer-a")
+        self.assertEqual(chat_a["latest_item_id"], "item-1")
+        self.assertEqual(chat_a["mode"], "manual")
+
+    def test_list_memory_conversations_includes_recent_and_bargain_only_rows(self):
+        rows = list_memory_conversations(self.db_path)
+        by_chat_id = {row["chat_id"]: row for row in rows}
+
+        self.assertIn("chat-a", by_chat_id)
+        self.assertIn("chat-b", by_chat_id)
+        self.assertIn("chat-orphan", by_chat_id)
+        self.assertEqual(by_chat_id["chat-a"]["message_count"], 3)
+        self.assertEqual(by_chat_id["chat-a"]["bargain_count"], 2)
+        self.assertEqual(by_chat_id["chat-orphan"]["message_count"], 0)
+        self.assertEqual(by_chat_id["chat-orphan"]["bargain_count"], 1)
+
+    def test_enqueue_outbound_command_records_pending_command(self):
+        result = enqueue_outbound_command(
+            self.db_path,
+            chat_id="chat-a",
+            to_user_id="buyer-a",
+            item_id="item-1",
+            command_type="text",
+            content="好的，稍等",
+            operator="admin",
+        )
+
+        self.assertTrue(result["ok"])
+        detail = get_conversation_detail(self.db_path, "chat-a")
+        self.assertEqual(detail["commands"][0]["status"], "pending")
+        self.assertEqual(detail["commands"][0]["content"], "好的，稍等")
 
     def test_get_conversation_detail_returns_bargain_only_conversation(self):
         detail = get_conversation_detail(self.db_path, "chat-orphan")
@@ -156,6 +212,55 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertEqual(result["deleted_messages"], 0)
         self.assertEqual(result["deleted_bargain_counts"], 0)
         self.assertEqual(list_audit_events(self.db_path), [])
+
+    def test_keyword_rule_store_normalizes_rules(self):
+        path = Path(self.tmpdir.name) / "keyword_rules.json"
+
+        saved = save_rules(path, [
+            {
+                "name": "问发货",
+                "enabled": True,
+                "keywords": "发货\n邮寄",
+                "action": "llm_guidance",
+                "intent": "default",
+                "priority": "5",
+            }
+        ])
+
+        self.assertEqual(saved[0]["keywords"], ["发货", "邮寄"])
+        self.assertEqual(saved[0]["priority"], 5)
+        self.assertEqual(list_rules(path)[0]["action"], "llm_guidance")
+
+    def test_product_profile_store_builds_item_specific_prompt(self):
+        path = Path(self.tmpdir.name) / "product_profiles.json"
+
+        profile = draft_profile("item-1", "测试商品")
+        profile["selling_points"] = "成色好，配件齐"
+        saved = upsert_profile(path, profile)
+
+        self.assertEqual(list_profiles(path)[0]["item_id"], "item-1")
+        prompt = get_enabled_profile_prompt(path, "item-1")
+        self.assertIn("【商品专属配置】", prompt)
+        self.assertIn("测试商品", prompt)
+        self.assertIn("成色好，配件齐", prompt)
+        self.assertIn("全局安全规则", build_profile_prompt(saved))
+
+    def test_product_catalog_merges_cached_items_messages_and_profiles(self):
+        path = Path(self.tmpdir.name) / "product_profiles.json"
+        profile = draft_profile("item-1", "商品1专属话术")
+        upsert_profile(path, profile)
+        upsert_profile(path, draft_profile("item-3", "仅配置商品"))
+
+        catalog = list_product_catalog(self.db_path, path)
+        by_item_id = {row["item_id"]: row for row in catalog}
+
+        self.assertEqual(by_item_id["item-1"]["title"], "商品1")
+        self.assertEqual(by_item_id["item-1"]["message_count"], 3)
+        self.assertEqual(by_item_id["item-1"]["conversation_count"], 1)
+        self.assertTrue(by_item_id["item-1"]["has_profile"])
+        self.assertEqual(by_item_id["item-2"]["title"], "商品2")
+        self.assertEqual(by_item_id["item-3"]["source"], "profile")
+        self.assertTrue(by_item_id["item-3"]["has_profile"])
 
 
 if __name__ == "__main__":
