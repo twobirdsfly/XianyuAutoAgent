@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Xianyu AutoAgent WebUI 登录</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/login.js" defer></script>
+  </head>
+  <body class="login-body">
+    <main class="login-shell" aria-labelledby="login-title">
+      <section class="login-panel">
+        <p class="eyebrow">Xianyu AutoAgent</p>
+        <h1 id="login-title">管理控制台登录</h1>
+        <p class="muted">公网部署前请开启 HTTPS，并设置安全的管理员密码。</p>
+        <form id="login-form" class="form-stack">
+          <label>
+            <span>用户名</span>
+            <input id="username" name="username" autocomplete="username" required>
+          </label>
+          <label>
+            <span>密码</span>
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+          </label>
+          <button class="primary-button" type="submit">登录</button>
+          <p id="login-message" class="form-message" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>
+

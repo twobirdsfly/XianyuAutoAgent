@@ -1,0 +1,45 @@
+{
+  "session": {
+    "chat_id": "local-test-chat",
+    "user_id": "local-buyer-001",
+    "item_id": "local-item-001"
+  },
+  "item": {
+    "title": "iPhone 13 128G 国行",
+    "desc": "九成新，电池健康 88%，无拆修，支持当面验机。",
+    "soldPrice": 2599,
+    "quantity": 2,
+    "skuList": [
+      {
+        "price": 259900,
+        "quantity": 1,
+        "propertyList": [
+          {
+            "valueText": "午夜色"
+          },
+          {
+            "valueText": "128G"
+          }
+        ]
+      },
+      {
+        "price": 269900,
+        "quantity": 1,
+        "propertyList": [
+          {
+            "valueText": "星光色"
+          },
+          {
+            "valueText": "128G"
+          }
+        ]
+      }
+    ]
+  },
+  "initial_messages": [
+    {
+      "role": "assistant",
+      "content": "你好，在的，有什么想了解的可以直接问。"
+    }
+  ]
+}

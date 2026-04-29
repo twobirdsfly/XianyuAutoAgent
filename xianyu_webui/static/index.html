@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Xianyu AutoAgent WebUI</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Xianyu AutoAgent</p>
+        <h1>运行控制台</h1>
+      </div>
+      <div class="topbar-actions">
+        <span id="session-user" class="pill">未加载</span>
+        <button id="logout-button" class="ghost-button" type="button">退出</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <nav class="sidebar" aria-label="主导航">
+        <button class="nav-button active" data-view="overview" type="button">状态</button>
+        <button class="nav-button" data-view="config" type="button">配置</button>
+        <button class="nav-button" data-view="prompts" type="button">提示词</button>
+        <button class="nav-button" data-view="memory" type="button">记忆治理</button>
+        <button class="nav-button" data-view="logs" type="button">日志</button>
+      </nav>
+
+      <section class="content">
+        <section id="view-overview" class="view active" aria-labelledby="overview-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="overview-title">机器人状态</h2>
+              <p class="muted">启动进程会复用上层正式项目代码，但运行数据保存在 WebUI 子目录。</p>
+            </div>
+            <button id="refresh-status" class="secondary-button" type="button">刷新</button>
+          </div>
+          <div class="status-grid">
+            <div class="metric-panel">
+              <span class="metric-label">运行状态</span>
+              <strong id="agent-state">加载中</strong>
+            </div>
+            <div class="metric-panel">
+              <span class="metric-label">进程 PID</span>
+              <strong id="agent-pid">-</strong>
+            </div>
+            <div class="metric-panel">
+              <span class="metric-label">配置状态</span>
+              <strong id="config-state">加载中</strong>
+            </div>
+          </div>
+          <div class="toolbar">
+            <button id="start-agent" class="primary-button" type="button">启动机器人</button>
+            <button id="restart-agent" class="secondary-button" type="button">重启机器人</button>
+            <button id="stop-agent" class="danger-button" type="button">停止机器人</button>
+          </div>
+          <p id="overview-message" class="form-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="view-config" class="view" aria-labelledby="config-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="config-title">运行配置</h2>
+              <p class="muted">敏感字段留空保存时会保留原值。</p>
+            </div>
+            <button id="save-config" class="primary-button" type="button">保存配置</button>
+          </div>
+          <form id="config-form" class="config-form"></form>
+          <p id="config-message" class="form-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="view-prompts" class="view" aria-labelledby="prompts-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="prompts-title">提示词</h2>
+              <p class="muted">保存后会写入自定义 prompt 文件，重启机器人后生效。</p>
+            </div>
+            <button id="save-prompt" class="primary-button" type="button">保存提示词</button>
+          </div>
+          <label class="prompt-selector">
+            <span>选择提示词</span>
+            <select id="prompt-select"></select>
+          </label>
+          <textarea id="prompt-editor" class="prompt-editor" spellcheck="false"></textarea>
+          <p id="prompt-message" class="form-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="view-memory" class="view" aria-labelledby="memory-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="memory-title">记忆治理</h2>
+              <p class="muted">按会话物理清除模型上下文记忆。清除对后续回复生效，不删除商品缓存和日志。</p>
+            </div>
+            <button id="refresh-memory" class="secondary-button" type="button">刷新</button>
+          </div>
+
+          <div class="memory-layout">
+            <aside class="memory-panel">
+              <h3>紧急物理清除</h3>
+              <label class="memory-field">
+                <span>会话 chat_id</span>
+                <input id="memory-chat-id" type="text" autocomplete="off" placeholder="粘贴 chat_id">
+              </label>
+              <div class="toolbar">
+                <button id="lookup-memory" class="secondary-button" type="button">查询会话</button>
+                <button id="clear-memory" class="danger-button" type="button" disabled>立即清除</button>
+              </div>
+              <p class="muted compact-note">将删除该会话的消息记忆和议价次数，此操作不可恢复。</p>
+
+              <div class="memory-divider"></div>
+
+              <h3>搜索辅助</h3>
+              <label class="memory-field">
+                <span>关键词</span>
+                <input id="memory-search-input" type="text" autocomplete="off" placeholder="chat_id / 用户ID / 商品ID / 关键词">
+              </label>
+              <button id="search-memory" class="secondary-button full-button" type="button">搜索</button>
+              <div id="memory-results" class="memory-results" aria-live="polite"></div>
+            </aside>
+
+            <section class="memory-main">
+              <div id="memory-summary" class="memory-summary empty-state">尚未选择会话。</div>
+              <div class="memory-preview-grid">
+                <div>
+                  <h3>消息预览</h3>
+                  <div id="memory-messages" class="memory-message-list empty-state">查询会话后显示最近消息。</div>
+                </div>
+                <div>
+                  <h3>操作审计</h3>
+                  <div id="memory-audit" class="memory-audit-list empty-state">暂无审计记录。</div>
+                </div>
+              </div>
+            </section>
+          </div>
+          <p id="memory-message" class="form-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="view-logs" class="view" aria-labelledby="logs-title">
+          <div class="section-heading">
+            <div>
+              <h2 id="logs-title">运行日志</h2>
+              <p class="muted">默认显示最近 200 行。</p>
+            </div>
+            <button id="refresh-logs" class="secondary-button" type="button">刷新日志</button>
+          </div>
+          <pre id="log-output" class="log-output">加载中</pre>
+        </section>
+      </section>
+    </main>
+  </body>
+</html>
