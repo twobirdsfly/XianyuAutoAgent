@@ -47,6 +47,7 @@
 }
 
 html {
+  height: 100%;
   min-height: 100%;
 }
 
@@ -421,7 +422,8 @@ h3 {
 .workspace {
   display: grid;
   grid-template-columns: 226px minmax(0, 1fr);
-  min-height: calc(100dvh - 85px);
+  height: calc(100dvh - 85px);
+  min-height: 0;
 }
 
 .sidebar {
@@ -460,6 +462,8 @@ h3 {
 
 .content {
   min-width: 0;
+  min-height: 0;
+  overflow: auto;
   padding: 24px;
 }
 
@@ -469,6 +473,12 @@ h3 {
 
 .view.active {
   display: block;
+  min-height: 0;
+}
+
+#view-chat.view.active {
+  height: 100%;
+  overflow: hidden;
 }
 
 .section-heading {
@@ -483,8 +493,8 @@ h3 {
   display: grid;
   grid-template-columns: minmax(280px, 368px) minmax(0, 1fr);
   gap: 0;
-  height: calc(100dvh - 133px);
-  min-height: 620px;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid rgba(219, 226, 235, 0.84);
   border-radius: var(--radius-lg);
@@ -494,7 +504,11 @@ h3 {
 }
 
 .conversation-pane {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   border-right: 1px solid rgba(219, 226, 235, 0.84);
   background: rgba(246, 250, 255, 0.74);
 }
@@ -513,7 +527,8 @@ h3 {
 }
 
 .conversation-list {
-  height: calc(100% - 84px);
+  height: auto;
+  min-height: 0;
   overflow: auto;
   padding: 10px;
 }
@@ -580,6 +595,8 @@ h3 {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto auto;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: rgba(242, 247, 253, 0.72);
 }
 
@@ -587,7 +604,9 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 18px;
 }
 
@@ -636,9 +655,11 @@ h3 {
 .image-composer {
   display: grid;
   gap: 10px;
+  position: relative;
+  z-index: 1;
   padding: 13px 18px;
   border-top: 1px solid rgba(219, 226, 235, 0.8);
-  background: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.9);
   backdrop-filter: var(--blur);
 }
 
@@ -951,6 +972,8 @@ h3 {
 
   .workspace {
     grid-template-columns: 1fr;
+    height: auto;
+    min-height: 0;
   }
 
   .sidebar {
@@ -968,7 +991,13 @@ h3 {
   }
 
   .content {
+    overflow: visible;
     padding: 16px;
+  }
+
+  #view-chat.view.active {
+    height: auto;
+    overflow: visible;
   }
 
   .chat-shell,
@@ -983,8 +1012,13 @@ h3 {
   }
 
   .chat-shell {
+    grid-template-rows: 180px auto;
     height: auto;
     min-height: 0;
+  }
+
+  .message-pane {
+    height: max(760px, calc(100dvh - 150px));
   }
 
   .conversation-pane {
@@ -993,11 +1027,11 @@ h3 {
   }
 
   .conversation-list {
-    max-height: 320px;
+    max-height: none;
   }
 
   .chat-messages {
-    min-height: 420px;
+    min-height: 0;
   }
 
   .section-heading,
@@ -1006,7 +1040,18 @@ h3 {
   }
 
   .image-composer {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(72px, 88px) minmax(84px, auto);
+    align-items: center;
+  }
+
+  .image-composer .upload-zone,
+  #manual-image-url {
+    grid-column: 1 / -1;
+  }
+
+  .image-composer .upload-zone {
+    min-height: 72px;
+    padding: 10px;
   }
 
   .memory-summary {
