@@ -52,6 +52,7 @@ xianyu_webui/runtime/
 .coverage
 htmlcov/
 .pytest_cache/
+tests/artifacts/
 .tox/
 .nox/
 .hypothesis/

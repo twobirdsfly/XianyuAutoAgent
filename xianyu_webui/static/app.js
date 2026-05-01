@@ -387,31 +387,54 @@ async function sendManualImage(event) {
 
 function fieldControl(field) {
   const id = `config-${field.key}`;
+  const value = escapeHtml(field.value || "");
+  const min = field.min ? ` min="${escapeHtml(field.min)}"` : "";
   if (field.type === "textarea") {
-    return `<textarea id="${id}" data-key="${field.key}" rows="4" placeholder="${field.has_value ? "已配置，留空保留" : ""}">${field.value || ""}</textarea>`;
+    return `<textarea id="${id}" data-key="${escapeHtml(field.key)}" rows="4" placeholder="${field.has_value ? "已配置，留空保留" : ""}">${value}</textarea>`;
   }
   if (field.type === "select") {
     const options = (field.options || []).map((option) => {
       const selected = option === field.value ? "selected" : "";
-      return `<option value="${option}" ${selected}>${option}</option>`;
+      return `<option value="${escapeHtml(option)}" ${selected}>${escapeHtml(option)}</option>`;
     });
-    return `<select id="${id}" data-key="${field.key}">${options.join("")}</select>`;
+    return `<select id="${id}" data-key="${escapeHtml(field.key)}">${options.join("")}</select>`;
   }
   const type = field.type === "password" ? "password" : field.type === "number" ? "number" : "text";
   const placeholder = field.secret && field.has_value ? "已配置，留空保留" : "";
-  return `<input id="${id}" data-key="${field.key}" type="${type}" value="${field.value || ""}" placeholder="${placeholder}">`;
+  return `<input id="${id}" data-key="${escapeHtml(field.key)}" type="${type}" value="${value}" placeholder="${placeholder}"${min}>`;
+}
+
+function configFieldHtml(field) {
+  return `
+    <label class="config-field">
+      <span>${escapeHtml(field.label)}${field.required ? " *" : ""}</span>
+      ${fieldControl(field)}
+      <small>${escapeHtml(field.description)}</small>
+    </label>
+  `;
+}
+
+function configSectionHtml(section) {
+  return `
+    <section class="config-section" aria-labelledby="config-section-${escapeHtml(section.key)}">
+      <div class="config-section-heading">
+        <h3 id="config-section-${escapeHtml(section.key)}">${escapeHtml(section.title)}</h3>
+        <p class="muted compact-note">${escapeHtml(section.description || "")}</p>
+      </div>
+      <div class="config-section-grid">
+        ${(section.fields || []).map(configFieldHtml).join("")}
+      </div>
+    </section>
+  `;
 }
 
 async function loadConfig() {
   const data = await api("/api/config");
   const form = document.querySelector("#config-form");
-  form.innerHTML = data.fields.map((field) => `
-    <label class="config-field">
-      <span>${field.label}${field.required ? " *" : ""}</span>
-      ${fieldControl(field)}
-      <small>${field.description}</small>
-    </label>
-  `).join("");
+  const sections = data.sections?.length
+    ? data.sections
+    : [{ key: "runtime", title: "运行配置", description: "", fields: data.fields || [] }];
+  form.innerHTML = sections.map(configSectionHtml).join("");
 }
 
 async function saveConfig() {

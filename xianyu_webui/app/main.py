@@ -13,12 +13,14 @@ from . import auth, memory_store, product_store, rule_store
 from .agent_runner import AgentRunner
 from .config_store import (
     BOT_CONFIG_FIELDS,
+    DEFAULT_ADMIN_PASSWORD,
     config_readiness,
     config_snapshot,
     ensure_runtime_dirs,
     list_prompts,
     read_env,
     read_prompt,
+    set_admin_password,
     update_env,
     web_auth_config,
     write_prompt,
@@ -46,6 +48,11 @@ login_attempts: Dict[str, Dict[str, float]] = {}
 class LoginPayload(BaseModel):
     username: str
     password: str
+
+
+class ChangePasswordPayload(BaseModel):
+    current_password: str
+    new_password: str
 
 
 class ConfigPayload(BaseModel):
@@ -155,6 +162,35 @@ def _session_seconds(config: Dict[str, str]) -> int:
         return 12 * 3600
 
 
+def _password_change_required(config: Dict[str, str], session: auth.SessionData | None = None) -> bool:
+    config_requires_change = _bool_env(config.get("WEBUI_PASSWORD_CHANGE_REQUIRED", ""), False)
+    session_requires_change = bool(session and session.password_change_required)
+    return config_requires_change or session_requires_change
+
+
+def _set_session_cookie(
+    response: Response,
+    username: str,
+    config: Dict[str, str],
+    password_change_required: bool,
+) -> None:
+    token = auth.create_session_token(
+        username,
+        config["WEBUI_SECRET_KEY"],
+        _session_seconds(config),
+        password_change_required=password_change_required,
+    )
+    response.set_cookie(
+        auth.SESSION_COOKIE,
+        token,
+        httponly=True,
+        secure=_bool_env(config.get("WEBUI_COOKIE_SECURE", ""), False),
+        samesite="lax",
+        max_age=_session_seconds(config),
+        path="/",
+    )
+
+
 def _client_key(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
@@ -204,6 +240,12 @@ def require_session(request: Request) -> auth.SessionData:
     session = auth.decode_session_token(token, config["WEBUI_SECRET_KEY"])
     if not session:
         raise HTTPException(status_code=401, detail="未登录或登录已过期")
+    if _password_change_required(config, session) and request.url.path not in {
+        "/api/session",
+        "/api/password",
+        "/api/logout",
+    }:
+        raise HTTPException(status_code=403, detail="必须先修改默认密码后才能继续使用")
     return session
 
 
@@ -239,7 +281,7 @@ async def security_headers(request: Request, call_next):
 async def http_exception_handler(request: Request, exc: HTTPException):
     if request.url.path.startswith("/api/"):
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
-    if exc.status_code == 401:
+    if exc.status_code in {401, 403}:
         return RedirectResponse("/login", status_code=303)
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
@@ -248,7 +290,8 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 def login_page(request: Request):
     config = _auth_config()
     token = request.cookies.get(auth.SESSION_COOKIE, "")
-    if config.get("WEBUI_SECRET_KEY") and auth.decode_session_token(token, config["WEBUI_SECRET_KEY"]):
+    session = auth.decode_session_token(token, config["WEBUI_SECRET_KEY"]) if config.get("WEBUI_SECRET_KEY") else None
+    if session and not _password_change_required(config, session):
         return RedirectResponse("/", status_code=303)
     return FileResponse(STATIC_DIR / "login.html")
 
@@ -274,17 +317,38 @@ def login(payload: LoginPayload, request: Request, response: Response):
     if not ok:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    token = auth.create_session_token(payload.username, config["WEBUI_SECRET_KEY"], _session_seconds(config))
-    response.set_cookie(
-        auth.SESSION_COOKIE,
-        token,
-        httponly=True,
-        secure=_bool_env(config.get("WEBUI_COOKIE_SECURE", ""), False),
-        samesite="lax",
-        max_age=_session_seconds(config),
-        path="/",
+    password_change_required = _password_change_required(config)
+    _set_session_cookie(response, payload.username, config, password_change_required)
+    return {"ok": True, "password_change_required": password_change_required}
+
+
+@app.post("/api/password")
+def change_password(
+    payload: ChangePasswordPayload,
+    response: Response,
+    session: auth.SessionData = Depends(require_csrf),
+):
+    config = _auth_config()
+    current_ok = auth.verify_admin_password(
+        payload.current_password,
+        config.get("WEBUI_ADMIN_PASSWORD_HASH", ""),
+        config.get("WEBUI_ADMIN_PASSWORD", ""),
     )
-    return {"ok": True}
+    if not current_ok:
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+
+    new_password = payload.new_password or ""
+    if len(new_password) < 8:
+        raise HTTPException(status_code=400, detail="新密码至少需要 8 个字符")
+    if new_password == DEFAULT_ADMIN_PASSWORD:
+        raise HTTPException(status_code=400, detail="新密码不能继续使用默认密码")
+    if new_password == payload.current_password:
+        raise HTTPException(status_code=400, detail="新密码不能与当前密码相同")
+
+    set_admin_password(ENV_PATH, new_password, require_change=False)
+    next_config = _auth_config()
+    _set_session_cookie(response, session.username, next_config, password_change_required=False)
+    return {"ok": True, "password_change_required": False}
 
 
 @app.post("/api/logout")
@@ -300,6 +364,7 @@ def session_info(session: auth.SessionData = Depends(require_session)):
         "username": session.username,
         "expires_at": session.expires_at,
         "csrf_token": auth.create_csrf_token(session, config["WEBUI_SECRET_KEY"]),
+        "password_change_required": _password_change_required(config, session),
     }
 
 

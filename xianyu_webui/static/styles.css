@@ -46,6 +46,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   height: 100%;
   min-height: 100%;
@@ -787,6 +791,21 @@ h3 {
 
 .config-form {
   display: grid;
+  gap: 24px;
+}
+
+.config-section {
+  display: grid;
+  gap: 14px;
+}
+
+.config-section-heading {
+  display: grid;
+  gap: 4px;
+}
+
+.config-section-grid {
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
 }
@@ -1005,7 +1024,7 @@ h3 {
   .product-layout,
   .memory-layout,
   .memory-preview-grid,
-  .config-form,
+  .config-section-grid,
   .rule-editor-grid,
   .product-editor-grid {
     grid-template-columns: 1fr;

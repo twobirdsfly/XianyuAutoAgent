@@ -53,13 +53,20 @@ class SessionData:
     username: str
     nonce: str
     expires_at: int
+    password_change_required: bool = False
 
 
-def create_session_token(username: str, secret_key: str, lifetime_seconds: int) -> str:
+def create_session_token(
+    username: str,
+    secret_key: str,
+    lifetime_seconds: int,
+    password_change_required: bool = False,
+) -> str:
     payload = {
         "sub": username,
         "nonce": secrets.token_urlsafe(24),
         "exp": int(time.time()) + lifetime_seconds,
+        "pwd": 1 if password_change_required else 0,
     }
     raw = _b64_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     return f"{raw}.{sign_value(secret_key, raw)}"
@@ -78,6 +85,7 @@ def decode_session_token(token: str, secret_key: str) -> Optional[SessionData]:
             username=str(payload["sub"]),
             nonce=str(payload["nonce"]),
             expires_at=expires_at,
+            password_change_required=bool(payload.get("pwd", False)),
         )
     except Exception:
         return None

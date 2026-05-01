@@ -18,11 +18,18 @@
 
 ```bash
 cd xianyu_webui
-python scripts/create_admin.py
 copy .env.example .env
 ```
 
-把 `create_admin.py` 输出的 `WEBUI_SECRET_KEY` 和 `WEBUI_ADMIN_PASSWORD_HASH` 填到 `.env`，然后补齐机器人配置：
+启动 WebUI 后会自动生成 `WEBUI_SECRET_KEY` 和默认管理员密码哈希。首次部署默认账号为：
+
+```text
+admin / changepassword
+```
+
+默认密码只允许完成首次登录；登录后会强制进入修改密码页，改密成功前不能进入控制台或调用配置 API。
+
+然后在控制台的「运行配置」页补齐机器人配置：
 
 ```env
 API_KEY=你的模型Key
@@ -70,7 +77,7 @@ docker compose up -d --build
 docker logs -f xianyu-webui
 ```
 
-默认暴露 `8080`。生产建议通过 Nginx/Caddy/Traefik 做 HTTPS 和域名接入，不要裸 HTTP 暴露到公网。
+默认暴露 `8080`。部署完成后访问 WebUI，使用 `admin / changepassword` 完成一次登录并立即修改密码。生产建议通过 Nginx/Caddy/Traefik 做 HTTPS 和域名接入，不要裸 HTTP 暴露到公网。
 
 ## 目录说明
 

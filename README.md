@@ -79,7 +79,7 @@ WebUI 启动机器人时，会在 `xianyu_webui/` 目录作为工作目录运行
     data/                         SQLite、关键词规则、商品话术
     logs/                         运行日志
     runtime/                      PID、测试截图等运行态文件
-    scripts/create_admin.py       生成 WebUI 管理员密码哈希
+    scripts/create_admin.py       可选生成 WebUI 管理员密码哈希
 ```
 
 ## 环境要求
@@ -104,32 +104,24 @@ pip install -r requirements.txt
 
 ## WebUI 快速启动
 
-1. 生成管理员密钥和密码哈希：
+1. 创建 WebUI 配置文件：
 
 ```bash
 cd xianyu_webui
-python scripts/create_admin.py
-```
-
-脚本会输出：
-
-```env
-WEBUI_SECRET_KEY=...
-WEBUI_ADMIN_PASSWORD_HASH=...
-```
-
-2. 创建 WebUI 配置文件：
-
-```bash
 copy .env.example .env
 ```
 
-把脚本输出写入 `.env`，并补齐机器人配置：
+首次启动 WebUI 时会自动生成 `WEBUI_SECRET_KEY` 和默认管理员密码哈希。部署完成后的默认登录账号为：
+
+```text
+admin / changepassword
+```
+
+默认密码只允许完成首次登录；登录后必须立即修改密码，改密前不能进入控制台或调用配置 API。随后在「运行配置」页补齐机器人配置，或直接编辑 `.env`：
 
 ```env
-WEBUI_SECRET_KEY=生成值
 WEBUI_ADMIN_USERNAME=admin
-WEBUI_ADMIN_PASSWORD_HASH=生成值
+WEBUI_PASSWORD_CHANGE_REQUIRED=true
 WEBUI_COOKIE_SECURE=false
 WEBUI_SESSION_HOURS=12
 
@@ -143,10 +135,14 @@ SIMULATE_HUMAN_TYPING=False
 LOG_LEVEL=INFO
 MANUAL_MODE_TIMEOUT=3600
 MESSAGE_EXPIRE_TIME=300000
+HEARTBEAT_INTERVAL=15
+HEARTBEAT_TIMEOUT=5
+TOKEN_REFRESH_INTERVAL=3600
+TOKEN_RETRY_INTERVAL=300
 WEBUI_PUBLIC_BASE_URL=
 ```
 
-3. 启动 WebUI：
+2. 启动 WebUI：
 
 ```bash
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
@@ -158,7 +154,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
 http://127.0.0.1:8080
 ```
 
-4. 在 WebUI 顶部点击“启动”，由控制台启动机器人进程。
+3. 用 `admin / changepassword` 登录并修改密码，然后在 WebUI 顶部点击“启动”，由控制台启动机器人进程。
 
 ## Docker Compose 部署
 
@@ -168,7 +164,7 @@ copy .env.example app.env
 copy compose.env.example .env
 ```
 
-编辑 `app.env`，写入 WebUI 安全配置、模型配置和闲鱼 Cookie。然后启动：
+可以先不手写 WebUI 安全项，服务会自动生成默认管理员配置。启动后用 `admin / changepassword` 完成一次登录并强制改密，然后在「运行配置」页补齐模型配置和闲鱼 Cookie：
 
 ```bash
 docker compose up -d --build

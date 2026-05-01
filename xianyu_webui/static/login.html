@@ -12,7 +12,7 @@
       <section class="login-panel">
         <p class="eyebrow">Xianyu AutoAgent</p>
         <h1 id="login-title">管理控制台登录</h1>
-        <p class="muted">公网部署前请开启 HTTPS，并设置安全的管理员密码。</p>
+        <p id="login-help" class="muted">首次部署默认账号为 admin / changepassword，登录后必须修改密码。</p>
         <form id="login-form" class="form-stack">
           <label>
             <span>用户名</span>
@@ -24,6 +24,22 @@
           </label>
           <button class="primary-button" type="submit">登录</button>
           <p id="login-message" class="form-message" role="status" aria-live="polite"></p>
+        </form>
+        <form id="password-form" class="form-stack" hidden>
+          <label>
+            <span>当前密码</span>
+            <input id="current-password" name="current-password" type="password" autocomplete="current-password" required>
+          </label>
+          <label>
+            <span>新密码</span>
+            <input id="new-password" name="new-password" type="password" autocomplete="new-password" minlength="8" required>
+          </label>
+          <label>
+            <span>确认新密码</span>
+            <input id="confirm-password" name="confirm-password" type="password" autocomplete="new-password" minlength="8" required>
+          </label>
+          <button class="primary-button" type="submit">修改密码并进入</button>
+          <p id="password-message" class="form-message" role="status" aria-live="polite"></p>
         </form>
       </section>
     </main>
