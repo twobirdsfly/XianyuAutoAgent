@@ -245,6 +245,40 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertIn("成色好，配件齐", prompt)
         self.assertIn("全局安全规则", build_profile_prompt(saved))
 
+    def test_product_profile_prompt_scopes_expert_sections_by_intent(self):
+        profile = draft_profile("item-1", "测试商品")
+        profile["selling_points"] = "成色好，配件齐"
+        profile["price_guidance"] = "标价就是底价，不降价。"
+        profile["tech_guidance"] = "只回答实物能确认的信息。"
+        profile["fulfillment_guidance"] = "默认快递发货。"
+        profile["aftersale_guidance"] = "签收后按平台规则处理。"
+
+        classify_prompt = build_profile_prompt(profile, intent="classify")
+        price_prompt = build_profile_prompt(profile, intent="price")
+        tech_prompt = build_profile_prompt(profile, intent="tech")
+        default_prompt = build_profile_prompt(profile, intent="default")
+
+        self.assertIn("成色好，配件齐", price_prompt)
+        self.assertIn("标价就是底价", price_prompt)
+        self.assertNotIn("技术答疑边界", price_prompt)
+        self.assertNotIn("物流/自提/履约", price_prompt)
+
+        self.assertIn("只回答实物能确认", tech_prompt)
+        self.assertIn("价格策略摘要", tech_prompt)
+        self.assertIn("标价就是底价", tech_prompt)
+        self.assertNotIn("物流/自提/履约", tech_prompt)
+
+        self.assertIn("默认快递发货", default_prompt)
+        self.assertIn("签收后按平台规则", default_prompt)
+        self.assertIn("价格策略摘要", default_prompt)
+        self.assertIn("标价就是底价", default_prompt)
+        self.assertNotIn("技术答疑边界", default_prompt)
+
+        self.assertIn("商品卖点", classify_prompt)
+        self.assertNotIn("价格策略", classify_prompt)
+        self.assertNotIn("技术答疑边界", classify_prompt)
+        self.assertNotIn("物流/自提/履约", classify_prompt)
+
     def test_product_catalog_merges_cached_items_messages_and_profiles(self):
         path = Path(self.tmpdir.name) / "product_profiles.json"
         profile = draft_profile("item-1", "商品1专属话术")

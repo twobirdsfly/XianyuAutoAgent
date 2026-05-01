@@ -185,7 +185,7 @@
           <div class="section-heading">
             <div>
               <h2 id="products-title">商品话术</h2>
-              <p class="muted">每个商品只维护差异配置，运行时自动继承全局默认模板。</p>
+              <p class="muted">每个商品维护价格、技术和履约话术，运行时按分类只注入对应部分。</p>
             </div>
             <div class="toolbar">
               <button id="add-product-profile" class="secondary-button" type="button">手动新增</button>
@@ -211,6 +211,20 @@
                   <select id="product-enabled">
                     <option value="true">启用</option>
                     <option value="false">停用</option>
+                  </select>
+                </label>
+                <label class="config-field">
+                  <span>允许议价</span>
+                  <select id="product-allow-bargain">
+                    <option value="false">不允许</option>
+                    <option value="true">允许</option>
+                  </select>
+                </label>
+                <label class="config-field">
+                  <span>允许包邮</span>
+                  <select id="product-allow-free-shipping">
+                    <option value="false">不允许</option>
+                    <option value="true">允许</option>
                   </select>
                 </label>
                 <label class="config-field wide-field">

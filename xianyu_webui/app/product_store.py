@@ -18,6 +18,32 @@ TEXT_FIELDS = (
     "extra_prompt",
 )
 
+BOOL_FIELDS = (
+    "allow_bargain",
+    "allow_free_shipping",
+)
+
+COMMON_PROFILE_SECTIONS = (
+    ("商品卖点", "selling_points"),
+    ("成色/瑕疵/配件", "condition_notes"),
+)
+
+INTENT_PROFILE_SECTIONS = {
+    "classify": (),
+    "price": (("价格策略", "price_guidance"),),
+    "tech": (("技术答疑边界", "tech_guidance"),),
+    "default": (
+        ("物流/自提/履约", "fulfillment_guidance"),
+        ("售后/保修", "aftersale_guidance"),
+    ),
+}
+
+SHARED_REPLY_SECTIONS = (
+    ("风险与禁忌", "risk_notes"),
+    ("常见问答", "faq"),
+    ("额外话术要求", "extra_prompt"),
+)
+
 
 def list_profiles(path: Path) -> List[Dict[str, object]]:
     payload = _read_payload(path)
@@ -111,11 +137,11 @@ def get_profile(path: Path, item_id: str) -> Optional[Dict[str, object]]:
     return None
 
 
-def get_enabled_profile_prompt(path: Path, item_id: str) -> str:
+def get_enabled_profile_prompt(path: Path, item_id: str, intent: Optional[str] = None) -> str:
     profile = get_profile(path, item_id)
     if not profile or not profile.get("enabled", True):
         return ""
-    return build_profile_prompt(profile)
+    return build_profile_prompt(profile, intent=intent)
 
 
 def upsert_profile(path: Path, profile: Dict[str, object]) -> Dict[str, object]:
@@ -149,9 +175,11 @@ def draft_profile(item_id: str = "", title: str = "") -> Dict[str, object]:
             "item_id": item_id,
             "title": title or "新商品",
             "enabled": True,
+            "allow_bargain": False,
+            "allow_free_shipping": False,
             "selling_points": "",
             "condition_notes": "",
-            "price_guidance": "未设置底价前，不主动暴露最低价；买家出价明显过低时礼貌拒绝。",
+            "price_guidance": "价格回复的表达方式写在这里；是否允许议价、是否允许包邮以上方硬约束为准，文本不得覆盖硬约束。",
             "tech_guidance": "只回答商品描述或实物能确认的信息；不确定时说明以页面描述或实物为准。",
             "fulfillment_guidance": "默认平台内下单和快递发货；自提、面交、到付等以商品描述和平台规则为准。",
             "aftersale_guidance": "售后、保修、退换以商品描述、官方政策和平台规则为准。",
@@ -169,6 +197,8 @@ def normalize_profile(profile: Dict[str, object]) -> Dict[str, object]:
         "item_id": item_id,
         "title": title,
         "enabled": bool(profile.get("enabled", True)),
+        "allow_bargain": _coerce_bool(profile.get("allow_bargain"), default=False),
+        "allow_free_shipping": _coerce_bool(profile.get("allow_free_shipping"), default=False),
         "created_at": str(profile.get("created_at") or ""),
         "updated_at": str(profile.get("updated_at") or ""),
     }
@@ -177,28 +207,84 @@ def normalize_profile(profile: Dict[str, object]) -> Dict[str, object]:
     return normalized
 
 
-def build_profile_prompt(profile: Dict[str, object]) -> str:
-    sections = [
-        ("商品卖点", profile.get("selling_points")),
-        ("成色/瑕疵/配件", profile.get("condition_notes")),
-        ("价格策略", profile.get("price_guidance")),
-        ("技术答疑边界", profile.get("tech_guidance")),
-        ("物流/自提/履约", profile.get("fulfillment_guidance")),
-        ("售后/保修", profile.get("aftersale_guidance")),
-        ("风险与禁忌", profile.get("risk_notes")),
-        ("常见问答", profile.get("faq")),
-        ("额外话术要求", profile.get("extra_prompt")),
-    ]
+def build_profile_prompt(profile: Dict[str, object], intent: Optional[str] = None) -> str:
+    profile = normalize_profile(profile)
+    scoped_intent = intent if intent in INTENT_PROFILE_SECTIONS else None
     lines = [
         "【商品专属配置】",
         f"商品ID：{profile.get('item_id', '')}",
         f"商品名称：{profile.get('title', '')}",
-        "以下内容是当前商品的差异化配置，优先级高于通用商品描述，但不能覆盖全局安全规则。",
+        _profile_priority_line(scoped_intent),
     ]
+    if scoped_intent != "classify":
+        lines.extend(
+            [
+                "",
+                "【交易硬约束】",
+                f"议价：{_allowed_text(profile.get('allow_bargain'))}",
+                f"包邮：{_allowed_text(profile.get('allow_free_shipping'))}",
+                "以上硬约束优先级高于价格策略、履约话术、额外话术和通用提示词。",
+            ]
+        )
+    sections = _profile_sections(profile, scoped_intent)
     for title, value in sections:
         if value:
             lines.append(f"\n【{title}】\n{value}")
     return "\n".join(lines)
+
+
+def _profile_priority_line(intent: Optional[str]) -> str:
+    if intent == "classify":
+        return "以下仅提供意图分流所需的商品共性信息；不要在分类阶段执行价格、技术或履约话术。"
+    if intent:
+        return (
+            f"以下是当前商品在 {intent} 场景下的回复依据；除全局安全规则外，"
+            "优先级高于通用专家模板，未写明的让步、承诺或服务不要自行扩展。"
+        )
+    return "以下内容是当前商品的差异化配置，优先级高于通用商品描述，但不能覆盖全局安全规则。"
+
+
+def _profile_sections(profile: Dict[str, object], intent: Optional[str]) -> List[tuple]:
+    if intent == "classify":
+        section_fields = COMMON_PROFILE_SECTIONS + (("风险与禁忌", "risk_notes"),)
+    elif intent in INTENT_PROFILE_SECTIONS:
+        shared_price_summary = ()
+        if intent in {"tech", "default"}:
+            shared_price_summary = (("价格策略摘要", "price_guidance"),)
+        section_fields = (
+            COMMON_PROFILE_SECTIONS
+            + shared_price_summary
+            + INTENT_PROFILE_SECTIONS[intent]
+            + SHARED_REPLY_SECTIONS
+        )
+    else:
+        section_fields = (
+            COMMON_PROFILE_SECTIONS
+            + INTENT_PROFILE_SECTIONS["price"]
+            + INTENT_PROFILE_SECTIONS["tech"]
+            + INTENT_PROFILE_SECTIONS["default"]
+            + SHARED_REPLY_SECTIONS
+        )
+    return [(title, profile.get(field)) for title, field in section_fields]
+
+
+def _allowed_text(value: object) -> str:
+    return "允许" if bool(value) else "不允许"
+
+
+def _coerce_bool(value: object, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value or "").strip().lower()
+    if not text:
+        return default
+    if text in {"1", "true", "yes", "on", "allow", "allowed", "允许", "是", "可以", "支持"}:
+        return True
+    if text in {"0", "false", "no", "off", "deny", "denied", "不允许", "否", "不可以", "不支持"}:
+        return False
+    return default
 
 
 @contextmanager

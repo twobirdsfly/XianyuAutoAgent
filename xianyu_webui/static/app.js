@@ -617,6 +617,8 @@ function emptyProductProfile() {
     item_id: "",
     title: "新商品",
     enabled: true,
+    allow_bargain: false,
+    allow_free_shipping: false,
     selling_points: "",
     condition_notes: "",
     price_guidance: "",
@@ -755,6 +757,8 @@ function renderProductEditor() {
     "#product-item-id",
     "#product-title",
     "#product-enabled",
+    "#product-allow-bargain",
+    "#product-allow-free-shipping",
     "#product-selling-points",
     "#product-condition-notes",
     "#product-price-guidance",
@@ -776,6 +780,8 @@ function renderProductEditor() {
   document.querySelector("#product-item-id").value = profile.item_id || "";
   document.querySelector("#product-title").value = profile.title || "";
   document.querySelector("#product-enabled").value = String(Boolean(profile.enabled));
+  document.querySelector("#product-allow-bargain").value = String(Boolean(profile.allow_bargain));
+  document.querySelector("#product-allow-free-shipping").value = String(Boolean(profile.allow_free_shipping));
   document.querySelector("#product-selling-points").value = profile.selling_points || "";
   document.querySelector("#product-condition-notes").value = profile.condition_notes || "";
   document.querySelector("#product-price-guidance").value = profile.price_guidance || "";
@@ -794,6 +800,8 @@ function syncProductProfileFromEditor() {
   profile.item_id = document.querySelector("#product-item-id").value.trim();
   profile.title = document.querySelector("#product-title").value.trim() || profile.item_id || "未命名商品";
   profile.enabled = document.querySelector("#product-enabled").value === "true";
+  profile.allow_bargain = document.querySelector("#product-allow-bargain").value === "true";
+  profile.allow_free_shipping = document.querySelector("#product-allow-free-shipping").value === "true";
   profile.selling_points = document.querySelector("#product-selling-points").value.trim();
   profile.condition_notes = document.querySelector("#product-condition-notes").value.trim();
   profile.price_guidance = document.querySelector("#product-price-guidance").value.trim();

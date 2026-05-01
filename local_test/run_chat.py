@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from XianyuAgent import XianyuReplyBot
 from context_manager import ChatContextManager
+from main import XianyuLive
 
 
 def load_environment():
@@ -29,6 +30,7 @@ def load_environment():
     os.environ.setdefault("PROMPT_DIR", str(LOCAL_TEST_DIR / "prompts"))
     os.environ.setdefault("LOCAL_TEST_CONFIG", str(LOCAL_TEST_DIR / "config.json"))
     os.environ.setdefault("LOCAL_TEST_DB_PATH", str(LOCAL_TEST_DIR / "data" / "chat_history.db"))
+    os.environ.setdefault("PRODUCT_PROFILES_PATH", str(LOCAL_TEST_DIR / "data" / "product_profiles.json"))
 
 
 def configure_logger():
@@ -114,6 +116,27 @@ def build_item_description(item_info):
     return json.dumps(summary, ensure_ascii=False)
 
 
+def build_runtime_item_descriptions(config):
+    session = config["session"]
+    item_id = session["item_id"]
+    item_info = config["item"]
+    live = object.__new__(XianyuLive)
+    live.product_profiles_path = Path(
+        os.getenv("PRODUCT_PROFILES_PATH", str(LOCAL_TEST_DIR / "data" / "product_profiles.json"))
+    )
+    classify_description = XianyuLive.build_runtime_item_description(
+        live,
+        item_id,
+        item_info,
+        intent="classify",
+    )
+    intent_descriptions = {
+        intent: XianyuLive.build_runtime_item_description(live, item_id, item_info, intent=intent)
+        for intent in ("price", "tech", "default")
+    }
+    return classify_description, intent_descriptions
+
+
 def seed_item_info(context_manager, item_id, item_info):
     if context_manager.get_item_info(item_id) is None:
         context_manager.save_item_info(item_id, item_info)
@@ -162,7 +185,7 @@ def run_chat_loop(bot, context_manager, config, db_path, max_history):
     chat_id = session["chat_id"]
     user_id = session["user_id"]
     item_info = config["item"]
-    item_description = f"当前商品的信息如下：{build_item_description(item_info)}"
+    item_description, intent_item_descriptions = build_runtime_item_descriptions(config)
 
     print("本地对话测试已启动。输入 /help 查看命令。")
     print(f"当前商品：{item_info.get('title', '')}")
@@ -198,7 +221,12 @@ def run_chat_loop(bot, context_manager, config, db_path, max_history):
             continue
 
         context = context_manager.get_context_by_chat(chat_id)
-        reply = bot.generate_reply(user_input, item_description, context=context)
+        reply = bot.generate_reply(
+            user_input,
+            item_description,
+            context=context,
+            intent_item_descs=intent_item_descriptions,
+        )
 
         if reply == "-":
             print("机器人> [无需回复]")

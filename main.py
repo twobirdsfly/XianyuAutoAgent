@@ -10,10 +10,11 @@ from dotenv import load_dotenv, set_key
 from XianyuApis import XianyuApis
 import sys
 import random
+from pathlib import Path
 
 
 from utils.xianyu_utils import generate_mid, generate_uuid, trans_cookies, generate_device_id, decrypt
-from XianyuAgent import XianyuReplyBot
+from XianyuAgent import XianyuReplyBot, enforce_no_discount_strategy
 from context_manager import ChatContextManager
 from xianyu_webui.app.product_store import get_enabled_profile_prompt
 
@@ -64,7 +65,7 @@ class XianyuLive:
         self.keyword_rules_path = os.getenv("KEYWORD_RULES_PATH", "data/keyword_rules.json")
         self._keyword_rules_mtime = None
         self._keyword_rules = []
-        self.product_profiles_path = os.getenv("PRODUCT_PROFILES_PATH", "data/product_profiles.json")
+        self.product_profiles_path = Path(os.getenv("PRODUCT_PROFILES_PATH", "data/product_profiles.json"))
 
     async def refresh_token(self):
         """刷新token"""
@@ -501,6 +502,60 @@ class XianyuLive:
         else:
             self.enter_manual_mode(chat_id)
             return "manual"
+
+    def guard_keyword_auto_reply(self, reply_bot, user_msg):
+        """Ensure keyword automation cannot bypass safety/no-reply guards."""
+        guard_intent = reply_bot.router.detect_guard(user_msg)
+        if guard_intent == "no_reply":
+            return "-"
+        if guard_intent == "safety":
+            return reply_bot._safety_reply(user_msg)
+        return None
+
+    def filter_keyword_reply_text(self, reply_bot, reply_text, item_id, item_info):
+        """Apply the same price/safety output guards to keyword replies."""
+        item_desc = ""
+        if item_info:
+            item_desc = self.build_runtime_item_description(item_id, item_info, intent="price")
+        guarded_reply = enforce_no_discount_strategy(reply_text, item_desc)
+        return reply_bot._safe_filter(guarded_reply)
+
+    def should_defer_keyword_image_to_llm(self, reply_bot, keyword_rule, user_msg):
+        """Let price questions use the normal text reply path instead of image-only rules."""
+        if not keyword_rule or keyword_rule.get("action") != "image":
+            return False
+
+        router = getattr(reply_bot, "router", None)
+        if not router:
+            return False
+
+        text_clean = re.sub(r'[^\w\u4e00-\u9fa5]', '', user_msg or "")
+        price_rules = getattr(router, "rules", {}).get("price", {})
+        try:
+            return (
+                router._has_price_strong_signal(text_clean)
+                or router._has_keyword(text_clean, price_rules.get("keywords", []))
+                or router._has_pattern(text_clean, price_rules.get("patterns", []))
+            )
+        except AttributeError:
+            return False
+
+    def get_item_info_for_reply(self, item_id):
+        """Load item info from cache, falling back to API."""
+        item_info = self.context_manager.get_item_info(item_id)
+        if item_info:
+            logger.info(f"从数据库获取商品信息: {item_id}")
+            return item_info
+
+        logger.info(f"从API获取商品信息: {item_id}")
+        api_result = self.xianyu.get_item_info(item_id)
+        if 'data' in api_result and 'itemDO' in api_result['data']:
+            item_info = api_result['data']['itemDO']
+            self.context_manager.save_item_info(item_id, item_info)
+            return item_info
+
+        logger.warning(f"获取商品信息失败: {api_result}")
+        return None
     
     def format_price(self, price):
         """
@@ -511,6 +566,26 @@ class XianyuLive:
         except (ValueError, TypeError):
             # 遇到 None 或脏数据，默认返回 0
             return 0.0
+
+    def format_main_price(self, price):
+        """标准化商品主价格，兼容部分接口已给元单位的情况。"""
+        try:
+            if isinstance(price, str):
+                stripped_price = price.strip()
+                return round(float(stripped_price), 2) if stripped_price else 0.0
+            numeric_price = float(price)
+        except (ValueError, TypeError):
+            return 0.0
+        if isinstance(price, float) and not price.is_integer():
+            return round(numeric_price, 2)
+        return self.format_price(numeric_price)
+
+    def format_stock(self, stock):
+        """标准化库存数量，脏值按 0 处理。"""
+        try:
+            return max(0, int(stock))
+        except (ValueError, TypeError):
+            return 0
     
     def build_item_description(self, item_info):
         """构建商品描述"""
@@ -521,17 +596,21 @@ class XianyuLive:
         
         for sku in raw_sku_list:
             # 提取规格文本
-            specs = [p['valueText'] for p in sku.get('propertyList', []) if p.get('valueText')]
+            specs = [
+                p['valueText']
+                for p in sku.get('propertyList', [])
+                if isinstance(p, dict) and p.get('valueText')
+            ]
             spec_text = " ".join(specs) if specs else "默认规格"
             
             clean_skus.append({
                 "spec": spec_text,
                 "price": self.format_price(sku.get('price', 0)),
-                "stock": sku.get('quantity', 0)
+                "stock": self.format_stock(sku.get('quantity', 0))
             })
 
         # 获取价格
-        valid_prices = [s['price'] for s in clean_skus if s['price'] > 0]
+        valid_prices = [s['price'] for s in clean_skus if s['price'] > 0 and s.get('stock', 0) > 0]
         
         if valid_prices:
             min_price = min(valid_prices)
@@ -542,7 +621,7 @@ class XianyuLive:
                 price_display = f"¥{min_price} - ¥{max_price}" # 价格区间
         else:
             # 如果没有SKU价格，回退使用商品主价格
-            main_price = round(float(item_info.get('soldPrice', 0)), 2)
+            main_price = self.format_main_price(item_info.get('soldPrice', 0))
             price_display = f"¥{main_price}"
 
         summary = {
@@ -555,11 +634,11 @@ class XianyuLive:
 
         return json.dumps(summary, ensure_ascii=False)
 
-    def build_runtime_item_description(self, item_id, item_info):
+    def build_runtime_item_description(self, item_id, item_info, intent=None):
         """组合基础商品信息和商品专属配置。"""
         item_description = f"当前商品的信息如下：{self.build_item_description(item_info)}"
         try:
-            profile_prompt = get_enabled_profile_prompt(self.product_profiles_path, item_id)
+            profile_prompt = get_enabled_profile_prompt(Path(self.product_profiles_path), item_id, intent=intent)
             if profile_prompt:
                 item_description = f"{item_description}\n{profile_prompt}"
         except Exception as e:
@@ -756,15 +835,35 @@ class XianyuLive:
                 return
 
             keyword_rule = self.match_keyword_rule(send_message, item_id)
-            if keyword_rule and keyword_rule.get("action") in {"fixed_reply", "image"}:
+            if (
+                keyword_rule
+                and keyword_rule.get("action") in {"fixed_reply", "image"}
+                and not self.should_defer_keyword_image_to_llm(bot, keyword_rule, send_message)
+            ):
+                guard_reply = self.guard_keyword_auto_reply(bot, send_message)
+                if guard_reply == "-":
+                    logger.info(f"关键词规则命中前置拦截，无需回复: {keyword_rule.get('name')}")
+                    return
                 self.context_manager.add_message_by_chat(chat_id, send_user_id, item_id, "user", send_message)
+                if guard_reply:
+                    self.context_manager.add_message_by_chat(chat_id, self.myid, item_id, "assistant", guard_reply)
+                    logger.info(f"关键词规则命中安全边界，改为安全回复: {guard_reply}")
+                    await self.send_msg(websocket, chat_id, send_user_id, guard_reply)
+                    return
+
                 action = keyword_rule.get("action")
                 reply_text = keyword_rule.get("reply_text", "")
+                item_info = None
+                if reply_text:
+                    item_info = self.get_item_info_for_reply(item_id)
+                    if not item_info:
+                        return
 
                 if action == "fixed_reply":
                     if not reply_text:
                         logger.info(f"关键词规则 {keyword_rule.get('name')} 回复为空，跳过自动回复")
                         return
+                    reply_text = self.filter_keyword_reply_text(bot, reply_text, item_id, item_info)
                     self.context_manager.add_message_by_chat(chat_id, self.myid, item_id, "assistant", reply_text)
                     logger.info(f"关键词固定回复: {reply_text}")
                     await self.send_msg(websocket, chat_id, send_user_id, reply_text)
@@ -775,6 +874,7 @@ class XianyuLive:
                     logger.warning(f"关键词图片规则 {keyword_rule.get('name')} 未配置图片 URL")
                     return
                 if reply_text:
+                    reply_text = self.filter_keyword_reply_text(bot, reply_text, item_id, item_info)
                     await self.send_msg(websocket, chat_id, send_user_id, reply_text)
                     self.context_manager.add_message_by_chat(chat_id, self.myid, item_id, "assistant", reply_text)
                 await self.send_image_msg(
@@ -789,21 +889,15 @@ class XianyuLive:
                 return
 
             # 从数据库中获取商品信息，如果不存在则从API获取并保存
-            item_info = self.context_manager.get_item_info(item_id)
+            item_info = self.get_item_info_for_reply(item_id)
             if not item_info:
-                logger.info(f"从API获取商品信息: {item_id}")
-                api_result = self.xianyu.get_item_info(item_id)
-                if 'data' in api_result and 'itemDO' in api_result['data']:
-                    item_info = api_result['data']['itemDO']
-                    # 保存商品信息到数据库
-                    self.context_manager.save_item_info(item_id, item_info)
-                else:
-                    logger.warning(f"获取商品信息失败: {api_result}")
-                    return
-            else:
-                logger.info(f"从数据库获取商品信息: {item_id}")
+                return
                 
-            item_description = self.build_runtime_item_description(item_id, item_info)
+            item_description = self.build_runtime_item_description(item_id, item_info, intent="classify")
+            intent_item_descriptions = {
+                intent: self.build_runtime_item_description(item_id, item_info, intent=intent)
+                for intent in ("price", "tech", "default")
+            }
             
             # 获取完整的对话上下文
             context = self.context_manager.get_context_by_chat(chat_id)
@@ -822,7 +916,8 @@ class XianyuLive:
                 item_description,
                 context=context,
                 forced_intent=forced_intent,
-                reply_guidance=reply_guidance
+                reply_guidance=reply_guidance,
+                intent_item_descs=intent_item_descriptions
             )
             
             # 检查是否需要回复

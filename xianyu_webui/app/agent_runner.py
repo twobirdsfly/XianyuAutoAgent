@@ -38,13 +38,49 @@ class AgentRunner:
         return self._pid_looks_like_agent(pid)
 
     def _pid_looks_like_agent(self, pid: int) -> bool:
+        cmdline = self._pid_cmdline(pid)
+        cmdline_lower = cmdline.lower()
+        if "python" not in cmdline_lower or "main.py" not in cmdline_lower:
+            return False
+
+        expected_entry = str((self.project_root / "main.py").resolve()).lower()
+        normalized_cmdline = cmdline_lower.replace("/", "\\")
+        normalized_entry = expected_entry.replace("/", "\\")
+        return normalized_entry in normalized_cmdline
+
+    def _pid_cmdline(self, pid: int) -> str:
         try:
-            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode(
+            return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode(
                 "utf-8", "replace"
             )
         except Exception:
-            return False
-        return "python" in cmdline and "main.py" in cmdline
+            pass
+
+        if os.name != "nt":
+            return ""
+
+        commands = [
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                f"(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine",
+            ],
+            ["wmic", "process", "where", f"ProcessId={pid}", "get", "CommandLine", "/value"],
+        ]
+        for command in commands:
+            try:
+                output = subprocess.check_output(
+                    command,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=3,
+                )
+            except Exception:
+                continue
+            if output:
+                return output
+        return ""
 
     def _current_pid(self) -> Optional[int]:
         if self._process and self._process.poll() is None:
